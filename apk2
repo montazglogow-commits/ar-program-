@@ -1,0 +1,1765 @@
+name: Build Kaszmir AR Debug APK
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate Kaszmir AR v1.5 Android Project
+        run: |
+          rm -rf android-ar
+          mkdir -p android-ar/app/src/main/java/pl/kaszmirmeble/ar android-ar/app/src/main/res/layout
+
+          cat << 'EOF' > android-ar/settings.gradle.kts
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "KaszmirAR"
+          include(":app")
+          EOF
+
+          cat << 'EOF' > android-ar/build.gradle.kts
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+          }
+          EOF
+
+          cat << 'EOF' > android-ar/gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat << 'EOF' > android-ar/app/build.gradle.kts
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "pl.kaszmirmeble.ar"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "pl.kaszmirmeble.ar"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 6
+                  versionName = "1.5"
+              }
+              buildTypes {
+                  release { isMinifyEnabled = false }
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.appcompat:appcompat:1.7.0")
+              implementation("com.google.android.material:material:1.12.0")
+              implementation("com.google.ar:core:1.48.0")
+          }
+          EOF
+
+          cat << 'EOF' > android-ar/app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.CAMERA" />
+              <uses-feature android:glEsVersion="0x00020000" android:required="true" />
+              <application
+                  android:allowBackup="true"
+                  android:icon="@android:drawable/ic_menu_camera"
+                  android:label="Kaszmir AR"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.MaterialComponents.DayNight.NoActionBar">
+                  <meta-data android:name="com.google.ar.core" android:value="optional" />
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="portrait">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > android-ar/app/src/main/res/layout/activity_main.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="#121211">
+
+              <android.opengl.GLSurfaceView
+                  android:id="@+id/surfaceView"
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent" />
+
+              <View
+                  android:id="@+id/crosshair"
+                  android:layout_width="22dp"
+                  android:layout_height="22dp"
+                  android:layout_gravity="center"
+                  android:alpha="0.88"
+                  android:background="@android:drawable/presence_online" />
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_gravity="top"
+                  android:layout_margin="10dp"
+                  android:background="#D9171716"
+                  android:orientation="vertical"
+                  android:padding="10dp">
+
+                  <TextView
+                      android:id="@+id/txtStatus"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:text="Kaszmir AR v1.5 · Skanuj podłogę i kliknij + Punkt"
+                      android:textColor="#E8CF9D"
+                      android:textSize="12sp"
+                      android:textStyle="bold" />
+
+                  <TextView
+                      android:id="@+id/txtMeasure"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="3dp"
+                      android:text="0 mm · Punkty: 0 · Kuchnia (I)"
+                      android:textColor="#F5F1EB"
+                      android:textSize="15sp"
+                      android:textStyle="bold" />
+
+                  <TextView
+                      android:id="@+id/txtPrice"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="2dp"
+                      android:text="W: 260 cm · Gł: 60 cm · Kaszmir 5981 BS · COB 3000K"
+                      android:textColor="#CFC7BA"
+                      android:textSize="11sp" />
+              </LinearLayout>
+
+              <LinearLayout
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_gravity="end|center_vertical"
+                  android:layout_marginEnd="8dp"
+                  android:background="#CC171716"
+                  android:orientation="vertical"
+                  android:padding="4dp">
+
+                  <Button
+                      android:id="@+id/btnViewMode"
+                      android:layout_width="80dp"
+                      android:layout_height="38dp"
+                      android:backgroundTint="#C8A96E"
+                      android:insetTop="0dp"
+                      android:insetBottom="0dp"
+                      android:minWidth="0dp"
+                      android:padding="2dp"
+                      android:text="X-Ray"
+                      android:textAllCaps="false"
+                      android:textColor="#141413"
+                      android:textSize="11sp"
+                      android:textStyle="bold" />
+
+                  <Button
+                      android:id="@+id/btnKind"
+                      android:layout_width="80dp"
+                      android:layout_height="38dp"
+                      android:layout_marginTop="4dp"
+                      android:backgroundTint="#2B2926"
+                      android:insetTop="0dp"
+                      android:insetBottom="0dp"
+                      android:minWidth="0dp"
+                      android:padding="2dp"
+                      android:text="Kuchnia"
+                      android:textAllCaps="false"
+                      android:textColor="#E8CF9D"
+                      android:textSize="11sp" />
+
+                  <Button
+                      android:id="@+id/btnHeight"
+                      android:layout_width="80dp"
+                      android:layout_height="38dp"
+                      android:layout_marginTop="4dp"
+                      android:backgroundTint="#2B2926"
+                      android:insetTop="0dp"
+                      android:insetBottom="0dp"
+                      android:minWidth="0dp"
+                      android:padding="2dp"
+                      android:text="W: 260"
+                      android:textAllCaps="false"
+                      android:textColor="#F5F1EB"
+                      android:textSize="11sp" />
+
+                  <Button
+                      android:id="@+id/btnDepth"
+                      android:layout_width="80dp"
+                      android:layout_height="38dp"
+                      android:layout_marginTop="4dp"
+                      android:backgroundTint="#2B2926"
+                      android:insetTop="0dp"
+                      android:insetBottom="0dp"
+                      android:minWidth="0dp"
+                      android:padding="2dp"
+                      android:text="Gł: 60"
+                      android:textAllCaps="false"
+                      android:textColor="#F5F1EB"
+                      android:textSize="11sp" />
+
+                  <Button
+                      android:id="@+id/btnDecor"
+                      android:layout_width="80dp"
+                      android:layout_height="38dp"
+                      android:layout_marginTop="4dp"
+                      android:backgroundTint="#2B2926"
+                      android:insetTop="0dp"
+                      android:insetBottom="0dp"
+                      android:minWidth="0dp"
+                      android:padding="2dp"
+                      android:text="Kaszmir"
+                      android:textAllCaps="false"
+                      android:textColor="#F5F1EB"
+                      android:textSize="11sp" />
+
+                  <Button
+                      android:id="@+id/btnLed"
+                      android:layout_width="80dp"
+                      android:layout_height="38dp"
+                      android:layout_marginTop="4dp"
+                      android:backgroundTint="#2B2926"
+                      android:insetTop="0dp"
+                      android:insetBottom="0dp"
+                      android:minWidth="0dp"
+                      android:padding="2dp"
+                      android:text="LED 3K"
+                      android:textAllCaps="false"
+                      android:textColor="#FFE0A3"
+                      android:textSize="11sp" />
+
+                  <Button
+                      android:id="@+id/btnPhoto"
+                      android:layout_width="80dp"
+                      android:layout_height="38dp"
+                      android:layout_marginTop="4dp"
+                      android:backgroundTint="#374151"
+                      android:insetTop="0dp"
+                      android:insetBottom="0dp"
+                      android:minWidth="0dp"
+                      android:padding="2dp"
+                      android:text="Zrzut"
+                      android:textAllCaps="false"
+                      android:textColor="#FFFFFF"
+                      android:textSize="11sp"
+                      android:textStyle="bold" />
+              </LinearLayout>
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_gravity="bottom"
+                  android:layout_margin="8dp"
+                  android:background="#E0171716"
+                  android:orientation="horizontal"
+                  android:padding="5dp">
+
+                  <Button
+                      android:id="@+id/btnAddPoint"
+                      android:layout_width="0dp"
+                      android:layout_height="46dp"
+                      android:layout_weight="1.25"
+                      android:backgroundTint="#C8A96E"
+                      android:insetLeft="0dp"
+                      android:insetTop="0dp"
+                      android:insetRight="0dp"
+                      android:insetBottom="0dp"
+                      android:minWidth="0dp"
+                      android:padding="2dp"
+                      android:text="+ Punkt"
+                      android:textAllCaps="false"
+                      android:textColor="#141413"
+                      android:textSize="11sp"
+                      android:textStyle="bold" />
+
+                  <Button
+                      android:id="@+id/btnUndo"
+                      android:layout_width="0dp"
+                      android:layout_height="46dp"
+                      android:layout_marginStart="4dp"
+                      android:layout_weight="0.85"
+                      android:backgroundTint="#2B2926"
+                      android:insetLeft="0dp"
+                      android:insetTop="0dp"
+                      android:insetRight="0dp"
+                      android:insetBottom="0dp"
+                      android:minWidth="0dp"
+                      android:padding="2dp"
+                      android:text="Cofnij"
+                      android:textAllCaps="false"
+                      android:textColor="#F5F1EB"
+                      android:textSize="11sp" />
+
+                  <Button
+                      android:id="@+id/btnFolders"
+                      android:layout_width="0dp"
+                      android:layout_height="46dp"
+                      android:layout_marginStart="4dp"
+                      android:layout_weight="0.95"
+                      android:backgroundTint="#2B2926"
+                      android:insetLeft="0dp"
+                      android:insetTop="0dp"
+                      android:insetRight="0dp"
+                      android:insetBottom="0dp"
+                      android:minWidth="0dp"
+                      android:padding="2dp"
+                      android:text="Foldery"
+                      android:textAllCaps="false"
+                      android:textColor="#E8CF9D"
+                      android:textSize="11sp" />
+
+                  <Button
+                      android:id="@+id/btnPdf"
+                      android:layout_width="0dp"
+                      android:layout_height="46dp"
+                      android:layout_marginStart="4dp"
+                      android:layout_weight="0.75"
+                      android:backgroundTint="#4B5563"
+                      android:insetLeft="0dp"
+                      android:insetTop="0dp"
+                      android:insetRight="0dp"
+                      android:insetBottom="0dp"
+                      android:minWidth="0dp"
+                      android:padding="2dp"
+                      android:text="PDF"
+                      android:textAllCaps="false"
+                      android:textColor="#FFFFFF"
+                      android:textSize="11sp" />
+
+                  <Button
+                      android:id="@+id/btnCopyKm"
+                      android:layout_width="0dp"
+                      android:layout_height="46dp"
+                      android:layout_marginStart="4dp"
+                      android:layout_weight="0.8"
+                      android:backgroundTint="#374151"
+                      android:insetLeft="0dp"
+                      android:insetTop="0dp"
+                      android:insetRight="0dp"
+                      android:insetBottom="0dp"
+                      android:minWidth="0dp"
+                      android:padding="2dp"
+                      android:text="KM1|"
+                      android:textAllCaps="false"
+                      android:textColor="#FFFFFF"
+                      android:textSize="11sp" />
+
+                  <Button
+                      android:id="@+id/btnWa"
+                      android:layout_width="0dp"
+                      android:layout_height="46dp"
+                      android:layout_marginStart="4dp"
+                      android:layout_weight="0.75"
+                      android:backgroundTint="#047857"
+                      android:insetLeft="0dp"
+                      android:insetTop="0dp"
+                      android:insetRight="0dp"
+                      android:insetBottom="0dp"
+                      android:minWidth="0dp"
+                      android:padding="2dp"
+                      android:text="WA"
+                      android:textAllCaps="false"
+                      android:textColor="#FFFFFF"
+                      android:textSize="11sp"
+                      android:textStyle="bold" />
+              </LinearLayout>
+          </FrameLayout>
+          EOF
+
+          cat << 'EOF' > android-ar/app/src/main/java/pl/kaszmirmeble/ar/BackgroundRenderer.kt
+          package pl.kaszmirmeble.ar
+
+          import android.opengl.GLES11Ext
+          import android.opengl.GLES20
+          import android.util.Log
+          import com.google.ar.core.Coordinates2d
+          import com.google.ar.core.Frame
+          import java.nio.ByteBuffer
+          import java.nio.ByteOrder
+          import java.nio.FloatBuffer
+
+          class BackgroundRenderer {
+              var textureId: Int = -1
+                  private set
+              private var program = 0
+              private var positionAttrib = 0
+              private var texCoordAttrib = 0
+              private var texUniform = 0
+              private var texCoordsReady = false
+
+              private val quadCoords: FloatBuffer = ByteBuffer.allocateDirect(4 * 2 * 4)
+                  .order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
+                      put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))
+                      position(0)
+                  }
+              private val quadTexCoords: FloatBuffer = ByteBuffer.allocateDirect(4 * 2 * 4)
+                  .order(ByteOrder.nativeOrder()).asFloatBuffer()
+
+              fun createOnGlThread() {
+                  texCoordsReady = false
+                  val textures = IntArray(1)
+                  GLES20.glGenTextures(1, textures, 0)
+                  textureId = textures[0]
+                  GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
+                  GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                  GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+                  GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                  GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                  val vShader = compileShader(GLES20.GL_VERTEX_SHADER, VERTEX_SHADER)
+                  val fShader = compileShader(GLES20.GL_FRAGMENT_SHADER, FRAGMENT_SHADER)
+                  program = GLES20.glCreateProgram().also {
+                      GLES20.glAttachShader(it, vShader)
+                      GLES20.glAttachShader(it, fShader)
+                      GLES20.glLinkProgram(it)
+                  }
+                  positionAttrib = GLES20.glGetAttribLocation(program, "a_Position")
+                  texCoordAttrib = GLES20.glGetAttribLocation(program, "a_TexCoord")
+                  texUniform = GLES20.glGetUniformLocation(program, "sTexture")
+              }
+
+              fun draw(frame: Frame) {
+                  if (frame.timestamp == 0L) return
+                  if (!texCoordsReady || frame.hasDisplayGeometryChanged()) {
+                      quadCoords.position(0)
+                      quadTexCoords.position(0)
+                      frame.transformCoordinates2d(
+                          Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES,
+                          quadCoords,
+                          Coordinates2d.TEXTURE_NORMALIZED,
+                          quadTexCoords
+                      )
+                      texCoordsReady = true
+                  }
+                  quadCoords.position(0)
+                  quadTexCoords.position(0)
+                  GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+                  GLES20.glDepthMask(false)
+                  GLES20.glUseProgram(program)
+                  GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                  GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
+                  GLES20.glUniform1i(texUniform, 0)
+                  GLES20.glVertexAttribPointer(positionAttrib, 2, GLES20.GL_FLOAT, false, 0, quadCoords)
+                  GLES20.glVertexAttribPointer(texCoordAttrib, 2, GLES20.GL_FLOAT, false, 0, quadTexCoords)
+                  GLES20.glEnableVertexAttribArray(positionAttrib)
+                  GLES20.glEnableVertexAttribArray(texCoordAttrib)
+                  GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                  GLES20.glDisableVertexAttribArray(positionAttrib)
+                  GLES20.glDisableVertexAttribArray(texCoordAttrib)
+                  GLES20.glDepthMask(true)
+                  GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+              }
+
+              private fun compileShader(type: Int, code: String): Int {
+                  val shader = GLES20.glCreateShader(type)
+                  GLES20.glShaderSource(shader, code)
+                  GLES20.glCompileShader(shader)
+                  val status = IntArray(1)
+                  GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
+                  if (status[0] == 0) {
+                      Log.e("KaszmirAR", "Background shader error: ${GLES20.glGetShaderInfoLog(shader)}")
+                  }
+                  return shader
+              }
+
+              companion object {
+                  private const val VERTEX_SHADER = "attribute vec4 a_Position; attribute vec2 a_TexCoord; varying vec2 v_TexCoord; void main() { gl_Position = a_Position; v_TexCoord = a_TexCoord; }"
+                  private const val FRAGMENT_SHADER = "#extension GL_OES_EGL_image_external : require\nprecision mediump float; varying vec2 v_TexCoord; uniform samplerExternalOES sTexture; void main() { gl_FragColor = texture2D(sTexture, v_TexCoord); }"
+              }
+          }
+          EOF
+
+          cat << 'EOF' > android-ar/app/src/main/java/pl/kaszmirmeble/ar/XRayFurnitureRenderer.kt
+          package pl.kaszmirmeble.ar
+
+          import android.opengl.GLES20
+          import android.opengl.Matrix
+          import android.util.Log
+          import java.nio.ByteBuffer
+          import java.nio.ByteOrder
+          import java.nio.FloatBuffer
+          import kotlin.math.abs
+          import kotlin.math.ceil
+          import kotlin.math.max
+          import kotlin.math.min
+          import kotlin.math.sqrt
+
+          class XRayFurnitureRenderer {
+              private var program = 0
+              private var posAttrib = 0
+              private var mvpUniform = 0
+              private var colorUniform = 0
+              private val vpMatrix = FloatArray(16)
+              private var reusableBuffer: FloatBuffer = ByteBuffer.allocateDirect(4096 * 4)
+                  .order(ByteOrder.nativeOrder()).asFloatBuffer()
+
+              @Volatile var viewMode: Int = 1 // 0 = Pomiar, 1 = X-Ray, 2 = 3D
+              @Volatile var isWardrobe: Boolean = false
+              @Volatile var heightM: Float = 2.60f
+              @Volatile var depthM: Float = 0.60f
+              @Volatile var ledMode: Int = 1 // 0 = brak, 1 = 3000K, 2 = 4000K
+              @Volatile var decorIndex: Int = 0
+
+              private val decorRgb = arrayOf(
+                  floatArrayOf(0.835f, 0.796f, 0.741f), // 5981 BS Kaszmir
+                  floatArrayOf(0.725f, 0.545f, 0.337f), // K003 PW Dab Craft Zloty
+                  floatArrayOf(0.945f, 0.937f, 0.914f), // 8685 BS Bialy Mat
+                  floatArrayOf(0.561f, 0.608f, 0.549f), // U638 ST9 Szalwia
+                  floatArrayOf(0.220f, 0.227f, 0.239f)  // 0164 PE Antracyt
+              )
+
+              fun createOnGlThread() {
+                  val vs = compileShader(GLES20.GL_VERTEX_SHADER, VS)
+                  val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, FS)
+                  program = GLES20.glCreateProgram().also {
+                      GLES20.glAttachShader(it, vs)
+                      GLES20.glAttachShader(it, fs)
+                      GLES20.glLinkProgram(it)
+                  }
+                  posAttrib = GLES20.glGetAttribLocation(program, "a_Pos")
+                  mvpUniform = GLES20.glGetUniformLocation(program, "u_Mvp")
+                  colorUniform = GLES20.glGetUniformLocation(program, "u_Color")
+              }
+
+              fun drawScene(
+                  points: List<FloatArray>,
+                  camPos: FloatArray,
+                  viewMatrix: FloatArray,
+                  projMatrix: FloatArray
+              ) {
+                  if (points.isEmpty() || program == 0) return
+                  Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
+                  GLES20.glUseProgram(program)
+                  GLES20.glEnable(GLES20.GL_BLEND)
+                  GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+
+                  for (idx in points.indices) {
+                      drawMarker(points[idx], idx == 0)
+                  }
+
+                  if (points.size < 2) {
+                      GLES20.glDisable(GLES20.GL_BLEND)
+                      return
+                  }
+
+                  val floorLine = ArrayList<Float>()
+                  for (i in 0 until points.size - 1) {
+                      val a = points[i]
+                      val b = points[i + 1]
+                      floorLine.add(a[0]); floorLine.add(a[1] + 0.015f); floorLine.add(a[2])
+                      floorLine.add(b[0]); floorLine.add(b[1] + 0.015f); floorLine.add(b[2])
+                  }
+                  drawPrimitives(GLES20.GL_LINES, floorLine.toFloatArray(), floatArrayOf(0.88f, 0.75f, 0.48f, 0.95f), 4f)
+
+                  if (viewMode == 0) {
+                      GLES20.glDisable(GLES20.GL_BLEND)
+                      return
+                  }
+
+                  val turnSign = computeInteriorSign(points, camPos)
+                  val baseY = points.minOf { it[1] }
+
+                  for (i in 0 until points.size - 1) {
+                      val p1 = points[i]
+                      val p2 = points[i + 1]
+                      val startOffset = if (i > 0) depthM else 0f
+                      drawWallFurniture(p1, p2, baseY, turnSign, startOffset)
+                  }
+
+                  GLES20.glDisable(GLES20.GL_BLEND)
+              }
+
+              private fun computeInteriorSign(points: List<FloatArray>, camPos: FloatArray): Float {
+                  if (points.size >= 3) {
+                      val p0 = points[0]
+                      val p1 = points[1]
+                      val p2 = points[2]
+                      val ux0 = p1[0] - p0[0]
+                      val uz0 = p1[2] - p0[2]
+                      val ux1 = p2[0] - p1[0]
+                      val uz1 = p2[2] - p1[2]
+                      val len0 = sqrt(ux0 * ux0 + uz0 * uz0)
+                      val len1 = sqrt(ux1 * ux1 + uz1 * uz1)
+                      if (len0 > 0.05f && len1 > 0.05f) {
+                          val dotTurn = (-uz0 / len0) * (ux1 / len1) + (ux0 / len0) * (uz1 / len1)
+                          if (abs(dotTurn) > 0.08f) {
+                              return if (dotTurn >= 0f) 1f else -1f
+                          }
+                      }
+                  }
+                  val p0 = points[0]
+                  val p1 = points[1]
+                  val dx = p1[0] - p0[0]
+                  val dz = p1[2] - p0[2]
+                  val len = sqrt(dx * dx + dz * dz)
+                  if (len < 0.05f) return 1f
+                  val nx = -dz / len
+                  val nz = dx / len
+                  val mx = (p0[0] + p1[0]) * 0.5f
+                  val mz = (p0[2] + p1[2]) * 0.5f
+                  val dotToCam = nx * (camPos[0] - mx) + nz * (camPos[2] - mz)
+                  return if (dotToCam >= 0f) 1f else -1f
+              }
+
+              private fun drawMarker(p: FloatArray, isFirst: Boolean) {
+                  val r = 0.09f
+                  val y = p[1] + 0.01f
+                  val verts = if (isFirst) {
+                      floatArrayOf(
+                          p[0] - r, y, p[2], p[0] + r, y, p[2],
+                          p[0], y, p[2] - r, p[0], y, p[2] + r,
+                          p[0], y, p[2], p[0], y + 0.35f, p[2]
+                      )
+                  } else {
+                      floatArrayOf(
+                          p[0] - r, y, p[2], p[0] + r, y, p[2],
+                          p[0], y, p[2] - r, p[0], y, p[2] + r,
+                          p[0], y, p[2], p[0], y + 0.16f, p[2]
+                      )
+                  }
+                  drawPrimitives(GLES20.GL_LINES, verts, floatArrayOf(0.91f, 0.78f, 0.49f, 1.0f), 4f)
+              }
+
+              private fun drawWallFurniture(
+                  p1: FloatArray,
+                  p2: FloatArray,
+                  baseY: Float,
+                  interiorSign: Float,
+                  startOffsetM: Float
+              ) {
+                  val dx = p2[0] - p1[0]
+                  val dz = p2[2] - p1[2]
+                  val totalLen = sqrt(dx * dx + dz * dz)
+                  if (totalLen < 0.15f) return
+
+                  val ux = dx / totalLen
+                  val uz = dz / totalLen
+                  val nx = (-uz) * interiorSign
+                  val nz = ux * interiorSign
+
+                  val safeOffset = min(startOffsetM, max(0f, totalLen - 0.15f))
+                  val effLen = totalLen - safeOffset
+                  if (effLen < 0.12f) return
+
+                  val sx = p1[0] + ux * safeOffset
+                  val sz = p1[2] + uz * safeOffset
+                  val ex = p2[0]
+                  val ez = p2[2]
+
+                  val d = depthM
+                  val h = heightM
+                  val rgb = decorRgb[decorIndex.coerceIn(0, decorRgb.lastIndex)]
+                  val fillAlpha = if (viewMode == 1) 0.24f else 0.84f
+                  val fillColor = floatArrayOf(rgb[0], rgb[1], rgb[2], fillAlpha)
+                  val edgeColor = if (viewMode == 1) floatArrayOf(0.88f, 0.75f, 0.48f, 0.95f)
+                  else floatArrayOf(0.10f, 0.10f, 0.10f, 0.95f)
+
+                  val x0 = sx; val z0 = sz
+                  val x1 = ex; val z1 = ez
+                  val fx0 = x0 + nx * d; val fz0 = z0 + nz * d
+                  val fx1 = x1 + nx * d; val fz1 = z1 + nz * d
+                  val y0 = baseY
+                  val y1 = baseY + h
+
+                  val boxTris = floatArrayOf(
+                      fx0, y0, fz0, fx1, y0, fz1, fx1, y1, fz1,
+                      fx0, y0, fz0, fx1, y1, fz1, fx0, y1, fz0,
+                      x0, y0, z0, x1, y1, z1, x1, y0, z1,
+                      x0, y0, z0, x0, y1, z0, x1, y1, z1,
+                      x0, y0, z0, fx0, y0, fz0, fx0, y1, fz0,
+                      x0, y0, z0, fx0, y1, fz0, x0, y1, z0,
+                      x1, y0, z1, fx1, y1, fz1, fx1, y0, fz1,
+                      x1, y0, z1, x1, y1, z1, fx1, y1, fz1,
+                      x0, y1, z0, fx0, y1, fz0, fx1, y1, fz1,
+                      x0, y1, z0, fx1, y1, fz1, x1, y1, z1
+                  )
+                  GLES20.glDepthMask(viewMode == 2)
+                  drawPrimitives(GLES20.GL_TRIANGLES, boxTris, fillColor, 1f)
+                  GLES20.glDepthMask(true)
+
+                  val edges = ArrayList<Float>()
+                  fun addLine(ax: Float, ay: Float, az: Float, bx: Float, by: Float, bz: Float) {
+                      edges.add(ax); edges.add(ay); edges.add(az)
+                      edges.add(bx); edges.add(by); edges.add(bz)
+                  }
+                  addLine(x0, y0, z0, x1, y0, z1); addLine(x0, y1, z0, x1, y1, z1)
+                  addLine(x0, y0, z0, x0, y1, z0); addLine(x1, y0, z1, x1, y1, z1)
+                  addLine(fx0, y0, fz0, fx1, y0, fz1); addLine(fx0, y1, fz0, fx1, y1, fz1)
+                  addLine(fx0, y0, fz0, fx0, y1, fz0); addLine(fx1, y0, fz1, fx1, y1, fz1)
+                  addLine(x0, y0, z0, fx0, y0, fz0); addLine(x1, y0, z1, fx1, y0, fz1)
+                  addLine(x0, y1, z0, fx0, y1, fz0); addLine(x1, y1, z1, fx1, y1, fz1)
+
+                  val widthMm = effLen * 1000.0
+                  val divisions = if (isWardrobe) {
+                      max(2, ceil(widthMm / 650.0).toInt())
+                  } else {
+                      max(2, ceil(widthMm / 600.0).toInt())
+                  }
+                  val outEps = 0.004f
+                  for (k in 1 until divisions) {
+                      val t = k.toFloat() / divisions.toFloat()
+                      val lx = fx0 + (fx1 - fx0) * t + nx * outEps
+                      val lz = fz0 + (fz1 - fz0) * t + nz * outEps
+                      addLine(lx, y0, lz, lx, y1, lz)
+                  }
+
+                  if (!isWardrobe) {
+                      val yBlat = y0 + 0.86f
+                      val yUpper = y0 + 1.44f
+                      addLine(fx0 + nx * outEps, yBlat, fz0 + nz * outEps, fx1 + nx * outEps, yBlat, fz1 + nz * outEps)
+                      addLine(fx0 + nx * outEps, yUpper, fz0 + nz * outEps, fx1 + nx * outEps, yUpper, fz1 + nz * outEps)
+                  }
+                  drawPrimitives(GLES20.GL_LINES, edges.toFloatArray(), edgeColor, 3f)
+
+                  if (ledMode != 0) {
+                      val ledY = if (isWardrobe) (y1 - 0.04f) else (y0 + 1.44f)
+                      val ledHalfH = 0.016f
+                      val lx0 = fx0 + nx * 0.008f
+                      val lz0 = fz0 + nz * 0.008f
+                      val lx1 = fx1 + nx * 0.008f
+                      val lz1 = fz1 + nz * 0.008f
+                      val ledQuad = floatArrayOf(
+                          lx0, ledY - ledHalfH, lz0,
+                          lx1, ledY - ledHalfH, lz1,
+                          lx1, ledY + ledHalfH, lz1,
+                          lx0, ledY - ledHalfH, lz0,
+                          lx1, ledY + ledHalfH, lz1,
+                          lx0, ledY + ledHalfH, lz0
+                      )
+                      val ledColor = if (ledMode == 1) floatArrayOf(1.0f, 0.85f, 0.56f, 0.96f)
+                      else floatArrayOf(0.90f, 0.95f, 1.0f, 0.96f)
+                      drawPrimitives(GLES20.GL_TRIANGLES, ledQuad, ledColor, 1f)
+                  }
+              }
+
+              private fun drawPrimitives(mode: Int, coords: FloatArray, color: FloatArray, lineWidth: Float) {
+                  if (coords.isEmpty()) return
+                  if (reusableBuffer.capacity() < coords.size) {
+                      reusableBuffer = ByteBuffer.allocateDirect(coords.size * 4)
+                          .order(ByteOrder.nativeOrder()).asFloatBuffer()
+                  }
+                  reusableBuffer.clear()
+                  reusableBuffer.put(coords)
+                  reusableBuffer.position(0)
+                  if (mode == GLES20.GL_LINES) {
+                      GLES20.glLineWidth(lineWidth)
+                  }
+                  GLES20.glUniformMatrix4fv(mvpUniform, 1, false, vpMatrix, 0)
+                  GLES20.glUniform4fv(colorUniform, 1, color, 0)
+                  GLES20.glEnableVertexAttribArray(posAttrib)
+                  GLES20.glVertexAttribPointer(posAttrib, 3, GLES20.GL_FLOAT, false, 0, reusableBuffer)
+                  GLES20.glDrawArrays(mode, 0, coords.size / 3)
+                  GLES20.glDisableVertexAttribArray(posAttrib)
+              }
+
+              private fun compileShader(type: Int, code: String): Int {
+                  val shader = GLES20.glCreateShader(type)
+                  GLES20.glShaderSource(shader, code)
+                  GLES20.glCompileShader(shader)
+                  val status = IntArray(1)
+                  GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
+                  if (status[0] == 0) {
+                      Log.e("KaszmirAR", "XRay shader error: ${GLES20.glGetShaderInfoLog(shader)}")
+                  }
+                  return shader
+              }
+
+              companion object {
+                  private const val VS = "uniform mat4 u_Mvp; attribute vec3 a_Pos; void main() { gl_Position = u_Mvp * vec4(a_Pos, 1.0); }"
+                  private const val FS = "precision mediump float; uniform vec4 u_Color; void main() { gl_FragColor = u_Color; }"
+              }
+          }
+          EOF
+
+          cat << 'EOF' > android-ar/app/src/main/java/pl/kaszmirmeble/ar/ProjectStore.kt
+          package pl.kaszmirmeble.ar
+
+          import android.content.Context
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
+
+          data class SavedMeasurement(
+              val id: String,
+              val date: String,
+              val name: String,
+              val kind: String,
+              val layout: String,
+              val wallsMm: List<Int>,
+              val netMm: Int,
+              val anglesDeg: List<Int>,
+              val heightMm: Int,
+              val depthMm: Int,
+              val decorLabel: String,
+              val decorCode: String,
+              val ledLabel: String,
+              val drcSummary: String,
+              val priceRange: String,
+              val token: String
+          )
+
+          class ProjectStore(context: Context) {
+              private val prefs = context.getSharedPreferences("kaszmir_ar_folders_v15", Context.MODE_PRIVATE)
+
+              fun loadAll(): MutableList<SavedMeasurement> {
+                  val raw = prefs.getString("items", "[]") ?: "[]"
+                  val arr = try { JSONArray(raw) } catch (_: Exception) { JSONArray() }
+                  val out = mutableListOf<SavedMeasurement>()
+                  for (i in 0 until arr.length()) {
+                      val o = arr.optJSONObject(i) ?: continue
+                      val wArr = o.optJSONArray("wallsMm") ?: JSONArray()
+                      val walls = mutableListOf<Int>()
+                      for (j in 0 until wArr.length()) walls.add(wArr.optInt(j))
+                      val aArr = o.optJSONArray("anglesDeg") ?: JSONArray()
+                      val angles = mutableListOf<Int>()
+                      for (j in 0 until aArr.length()) angles.add(aArr.optInt(j))
+                      out.add(
+                          SavedMeasurement(
+                              id = o.optString("id"),
+                              date = o.optString("date"),
+                              name = o.optString("name"),
+                              kind = o.optString("kind"),
+                              layout = o.optString("layout"),
+                              wallsMm = walls,
+                              netMm = o.optInt("netMm"),
+                              anglesDeg = angles,
+                              heightMm = o.optInt("heightMm", 2600),
+                              depthMm = o.optInt("depthMm", 600),
+                              decorLabel = o.optString("decorLabel"),
+                              decorCode = o.optString("decorCode"),
+                              ledLabel = o.optString("ledLabel"),
+                              drcSummary = o.optString("drcSummary"),
+                              priceRange = o.optString("priceRange"),
+                              token = o.optString("token")
+                          )
+                      )
+                  }
+                  return out
+              }
+
+              fun save(item: SavedMeasurement) {
+                  val list = loadAll()
+                  list.add(0, item)
+                  persist(list)
+              }
+
+              fun deleteAt(index: Int) {
+                  val list = loadAll()
+                  if (index in list.indices) {
+                      list.removeAt(index)
+                      persist(list)
+                  }
+              }
+
+              private fun persist(list: List<SavedMeasurement>) {
+                  val arr = JSONArray()
+                  for (it in list) {
+                      val o = JSONObject()
+                      o.put("id", it.id)
+                      o.put("date", it.date)
+                      o.put("name", it.name)
+                      o.put("kind", it.kind)
+                      o.put("layout", it.layout)
+                      o.put("wallsMm", JSONArray(it.wallsMm))
+                      o.put("netMm", it.netMm)
+                      o.put("anglesDeg", JSONArray(it.anglesDeg))
+                      o.put("heightMm", it.heightMm)
+                      o.put("depthMm", it.depthMm)
+                      o.put("decorLabel", it.decorLabel)
+                      o.put("decorCode", it.decorCode)
+                      o.put("ledLabel", it.ledLabel)
+                      o.put("drcSummary", it.drcSummary)
+                      o.put("priceRange", it.priceRange)
+                      o.put("token", it.token)
+                      arr.put(o)
+                  }
+                  prefs.edit().putString("items", arr.toString()).apply()
+              }
+
+              companion object {
+                  fun nowStamp(): String = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())
+              }
+          }
+          EOF
+
+          cat << 'EOF' > android-ar/app/src/main/java/pl/kaszmirmeble/ar/PdfReportGenerator.kt
+          package pl.kaszmirmeble.ar
+
+          import android.content.ContentValues
+          import android.content.Context
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.Typeface
+          import android.graphics.pdf.PdfDocument
+          import android.os.Build
+          import android.os.Environment
+          import android.provider.MediaStore
+          import android.text.Layout
+          import android.text.StaticLayout
+          import android.text.TextPaint
+          import java.io.File
+          import java.io.FileOutputStream
+
+          object PdfReportGenerator {
+              fun generateA4(context: Context, m: SavedMeasurement): Result<String> {
+                  return try {
+                      val doc = PdfDocument()
+                      val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create()
+                      val page = doc.startPage(pageInfo)
+                      val c = page.canvas
+
+                      val margin = 36f
+                      val maxW = (595 - 72)
+
+                      val bgHeader = Paint().apply { color = Color.parseColor("#171716") }
+                      c.drawRect(0f, 0f, 595f, 92f, bgHeader)
+
+                      val goldLine = Paint().apply {
+                          color = Color.parseColor("#C8A96E")
+                          strokeWidth = 2.5f
+                      }
+                      c.drawLine(0f, 92f, 595f, 92f, goldLine)
+
+                      val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                          color = Color.parseColor("#E8CF9D")
+                          textSize = 20f
+                          typeface = Typeface.DEFAULT_BOLD
+                      }
+                      val subPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                          color = Color.parseColor("#F5F1EB")
+                          textSize = 10.5f
+                          typeface = Typeface.DEFAULT
+                      }
+                      c.drawText("KASZMIR MEBLE — KARTA POMIARU AR (v1.5)", margin, 42f, titlePaint)
+                      c.drawText("Lubin / Dolny Slask · tel. 500 310 600 · info@kaszmir-meble.pl", margin, 68f, subPaint)
+
+                      val headPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                          color = Color.parseColor("#171716")
+                          textSize = 13f
+                          typeface = Typeface.DEFAULT_BOLD
+                      }
+                      val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                          color = Color.parseColor("#222220")
+                          textSize = 11f
+                          typeface = Typeface.DEFAULT
+                      }
+                      val monoPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                          color = Color.parseColor("#374151")
+                          textSize = 9.5f
+                          typeface = Typeface.MONOSPACE
+                      }
+
+                      var y = 118f
+                      y = drawWrapped(c, "Projekt: ${m.name} (${m.date})", headPaint, margin, y, maxW) + 8f
+                      y = drawWrapped(c, "Zabudowa: ${m.kind} · Uklad: ${m.layout} · Wysokosc: ${m.heightMm} mm · Glebokosc: ${m.depthMm} mm", bodyPaint, margin, y, maxW) + 6f
+
+                      val wallsStr = m.wallsMm.mapIndexed { idx, w -> "Sciana ${('A' + idx)}: $w mm" }.joinToString(" | ")
+                      y = drawWrapped(c, "Wymiary scian: $wallsStr", bodyPaint, margin, y, maxW) + 6f
+
+                      val netMeters = String.format(java.util.Locale.US, "%.2f", m.netMm / 1000.0)
+                      y = drawWrapped(c, "Dlugosc netto zabudowy (po odjeciu zakladki naroznika): ${m.netMm} mm ($netMeters mb)", bodyPaint, margin, y, maxW) + 6f
+
+                      if (m.anglesDeg.isNotEmpty()) {
+                          val angStr = m.anglesDeg.mapIndexed { i, deg -> "Naroznik ${i + 1}: ${deg}\u00B0" }.joinToString(" | ")
+                          y = drawWrapped(c, "Katy naroznikow: $angStr", bodyPaint, margin, y, maxW) + 6f
+                      }
+
+                      y = drawWrapped(c, "Dekor: ${m.decorLabel} (${m.decorCode}) · Oswietlenie: ${m.ledLabel}", bodyPaint, margin, y, maxW) + 6f
+                      y = drawWrapped(c, "Logika stolarska DRC: ${m.drcSummary}", bodyPaint, margin, y, maxW) + 6f
+                      y = drawWrapped(c, "Orientacyjny koszt (zgodny z kaszmir-meble.pl): ${m.priceRange}", headPaint, margin, y, maxW) + 14f
+
+                      c.drawLine(margin, y, 595f - margin, y, goldLine)
+                      y += 14f
+
+                      y = drawWrapped(c, "Kod techniczny KM1| (do WhatsApp / Rozrys PRO):", headPaint, margin, y, maxW) + 6f
+                      y = drawWrapped(c, m.token, monoPaint, margin, y, maxW) + 18f
+
+                      val footPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                          color = Color.parseColor("#5A544C")
+                          textSize = 9.5f
+                          typeface = Typeface.DEFAULT
+                      }
+                      drawWrapped(
+                          c,
+                          "Uwaga: Pomiar z aplikacji Kaszmir AR ma charakter orientacyjny (+-15-20 mm). Finalny projekt i ciecie plyt 18 mm (obrzeze PUR, okucia GTV Axis Pro / Silento Pro lub opcja Blum) realizujemy po pomiarze laserowym Hilti PR 30-HVS (200 zl, 100% odliczane przy umowie).",
+                          footPaint,
+                          margin,
+                          755f,
+                          maxW
+                      )
+
+                      doc.finishPage(page)
+
+                      val safeName = m.name.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(28).ifEmpty { "pomiar" }
+                      val fileName = "KaszmirAR_${safeName}_${System.currentTimeMillis() % 100000}.pdf"
+                      val savedPath: String
+
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                          val values = ContentValues().apply {
+                              put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                              put(MediaStore.MediaColumns.MIME_TYPE, "application/pdf")
+                              put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/KaszmirAR")
+                              put(MediaStore.MediaColumns.IS_PENDING, 1)
+                          }
+                          val resolver = context.contentResolver
+                          val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                              ?: throw IllegalStateException("Nie mozna utworzyc pliku PDF w Downloads")
+                          resolver.openOutputStream(uri)?.use { doc.writeTo(it) }
+                              ?: throw IllegalStateException("Brak strumienia zapisu PDF")
+                          val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                          resolver.update(uri, done, null, null)
+                          savedPath = "Pobrane/KaszmirAR/$fileName"
+                      } else {
+                          val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "KaszmirAR")
+                          dir.mkdirs()
+                          val outFile = File(dir, fileName)
+                          FileOutputStream(outFile).use { doc.writeTo(it) }
+                          savedPath = outFile.absolutePath
+                      }
+                      doc.close()
+                      Result.success(savedPath)
+                  } catch (e: Exception) {
+                      Result.failure(e)
+                  }
+              }
+
+              private fun drawWrapped(
+                  canvas: Canvas,
+                  text: String,
+                  paint: TextPaint,
+                  x: Float,
+                  y: Float,
+                  width: Int
+              ): Float {
+                  val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
+                      .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                      .setLineSpacing(2f, 1.15f)
+                      .setIncludePad(false)
+                      .build()
+                  canvas.save()
+                  canvas.translate(x, y)
+                  layout.draw(canvas)
+                  canvas.restore()
+                  return y + layout.height
+              }
+          }
+          EOF
+
+          cat << 'EOF' > android-ar/app/src/main/java/pl/kaszmirmeble/ar/MainActivity.kt
+          package pl.kaszmirmeble.ar
+
+          import android.Manifest
+          import android.content.ClipData
+          import android.content.ClipboardManager
+          import android.content.ContentValues
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.graphics.Bitmap
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.Typeface
+          import android.net.Uri
+          import android.opengl.GLES20
+          import android.opengl.GLSurfaceView
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Environment
+          import android.os.Handler
+          import android.os.Looper
+          import android.provider.MediaStore
+          import android.view.PixelCopy
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.appcompat.app.AlertDialog
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.core.app.ActivityCompat
+          import androidx.core.content.ContextCompat
+          import com.google.ar.core.Anchor
+          import com.google.ar.core.ArCoreApk
+          import com.google.ar.core.Config
+          import com.google.ar.core.Plane
+          import com.google.ar.core.Session
+          import com.google.ar.core.TrackingState
+          import java.io.File
+          import java.io.FileOutputStream
+          import java.net.URLEncoder
+          import java.util.Locale
+          import java.util.concurrent.atomic.AtomicBoolean
+          import javax.microedition.khronos.egl.EGLConfig
+          import javax.microedition.khronos.opengles.GL10
+          import kotlin.math.acos
+          import kotlin.math.ceil
+          import kotlin.math.max
+          import kotlin.math.roundToInt
+          import kotlin.math.sqrt
+
+          class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
+
+              private data class DecorSpec(val label: String, val code: String)
+
+              private val decors = listOf(
+                  DecorSpec("Kaszmir", "5981_BS"),
+                  DecorSpec("Craft", "K003_PW"),
+                  DecorSpec("Biały", "8685_BS"),
+                  DecorSpec("Szałwia", "U638_ST9"),
+                  DecorSpec("Antracyt", "0164_PE")
+              )
+              private val heightsCm = listOf(240, 260, 280)
+              private val depthsCm = listOf(45, 55, 60, 65)
+              private val ledLabels = listOf("LED Brak", "LED 3K", "LED 4K")
+              private val ledTokens = listOf("brak", "3000K", "4000K")
+              private val viewLabels = listOf("Pomiar", "X-Ray", "3D")
+
+              private lateinit var surfaceView: GLSurfaceView
+              private lateinit var txtStatus: TextView
+              private lateinit var txtMeasure: TextView
+              private lateinit var txtPrice: TextView
+              private lateinit var btnViewMode: Button
+              private lateinit var btnKind: Button
+              private lateinit var btnHeight: Button
+              private lateinit var btnDepth: Button
+              private lateinit var btnDecor: Button
+              private lateinit var btnLed: Button
+
+              private lateinit var projectStore: ProjectStore
+              private val backgroundRenderer = BackgroundRenderer()
+              private val furnitureRenderer = XRayFurnitureRenderer()
+
+              private var session: Session? = null
+              private var installRequested = false
+              private var glReady = false
+              private var textureBound = false
+              private var viewportWidth = 1
+              private var viewportHeight = 1
+              private var viewportChanged = false
+
+              private val anchorsGl = mutableListOf<Anchor>()
+              private val addPointRequested = AtomicBoolean(false)
+              private val undoRequested = AtomicBoolean(false)
+              private val clearRequested = AtomicBoolean(false)
+
+              @Volatile private var lastPointsSnapshot: List<FloatArray> = emptyList()
+              @Volatile private var lastErrorMs: Long = 0L
+
+              private var viewMode = 1
+              private var isWardrobe = false
+              private var heightIdx = 1
+              private var depthIdx = 2
+              private var decorIdx = 0
+              private var ledIdx = 1
+
+              private val viewMatrix = FloatArray(16)
+              private val projMatrix = FloatArray(16)
+              private val camPos = FloatArray(3)
+
+              @Suppress("DEPRECATION")
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_main)
+
+                  projectStore = ProjectStore(this)
+                  try {
+                      ArCoreApk.getInstance().checkAvailability(this)
+                  } catch (_: Throwable) { }
+
+                  surfaceView = findViewById(R.id.surfaceView)
+                  txtStatus = findViewById(R.id.txtStatus)
+                  txtMeasure = findViewById(R.id.txtMeasure)
+                  txtPrice = findViewById(R.id.txtPrice)
+                  btnViewMode = findViewById(R.id.btnViewMode)
+                  btnKind = findViewById(R.id.btnKind)
+                  btnHeight = findViewById(R.id.btnHeight)
+                  btnDepth = findViewById(R.id.btnDepth)
+                  btnDecor = findViewById(R.id.btnDecor)
+                  btnLed = findViewById(R.id.btnLed)
+
+                  surfaceView.preserveEGLContextOnPause = true
+                  surfaceView.setEGLContextClientVersion(2)
+                  surfaceView.setEGLConfigChooser(8, 8, 8, 8, 16, 0)
+                  surfaceView.setRenderer(this)
+                  surfaceView.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+
+                  syncRendererConfig()
+                  bindButtons()
+                  updateMeasurementUi(emptyList())
+              }
+
+              private fun syncRendererConfig() {
+                  furnitureRenderer.viewMode = viewMode
+                  furnitureRenderer.isWardrobe = isWardrobe
+                  furnitureRenderer.heightM = heightsCm[heightIdx] / 100f
+                  furnitureRenderer.depthM = depthsCm[depthIdx] / 100f
+                  furnitureRenderer.decorIndex = decorIdx
+                  furnitureRenderer.ledMode = ledIdx
+              }
+
+              private fun bindButtons() {
+                  findViewById<Button>(R.id.btnAddPoint).setOnClickListener {
+                      if (lastPointsSnapshot.size >= 4) {
+                          AlertDialog.Builder(this)
+                              .setTitle("Nowy pomiar?")
+                              .setMessage("Masz już 4 punkty (układ U). Wyczyścić obecny pomiar i zacząć nowy?")
+                              .setPositiveButton("Wyczyść") { _, _ ->
+                                  clearRequested.set(true)
+                                  addPointRequested.set(true)
+                              }
+                              .setNegativeButton("Anuluj", null)
+                              .show()
+                      } else {
+                          addPointRequested.set(true)
+                      }
+                  }
+
+                  findViewById<Button>(R.id.btnUndo).setOnClickListener {
+                      undoRequested.set(true)
+                  }
+
+                  btnViewMode.setOnClickListener {
+                      viewMode = (viewMode + 1) % 3
+                      btnViewMode.text = viewLabels[viewMode]
+                      syncRendererConfig()
+                      updateMeasurementUi(lastPointsSnapshot)
+                  }
+
+                  btnKind.setOnClickListener {
+                      isWardrobe = !isWardrobe
+                      btnKind.text = if (isWardrobe) "Szafa" else "Kuchnia"
+                      syncRendererConfig()
+                      updateMeasurementUi(lastPointsSnapshot)
+                  }
+
+                  btnHeight.setOnClickListener {
+                      heightIdx = (heightIdx + 1) % heightsCm.size
+                      btnHeight.text = "W: ${heightsCm[heightIdx]}"
+                      syncRendererConfig()
+                      updateMeasurementUi(lastPointsSnapshot)
+                  }
+
+                  btnDepth.setOnClickListener {
+                      depthIdx = (depthIdx + 1) % depthsCm.size
+                      btnDepth.text = "Gł: ${depthsCm[depthIdx]}"
+                      syncRendererConfig()
+                      updateMeasurementUi(lastPointsSnapshot)
+                  }
+
+                  btnDecor.setOnClickListener {
+                      decorIdx = (decorIdx + 1) % decors.size
+                      btnDecor.text = decors[decorIdx].label
+                      syncRendererConfig()
+                      updateMeasurementUi(lastPointsSnapshot)
+                  }
+
+                  btnLed.setOnClickListener {
+                      ledIdx = (ledIdx + 1) % ledLabels.size
+                      btnLed.text = ledLabels[ledIdx]
+                      syncRendererConfig()
+                      updateMeasurementUi(lastPointsSnapshot)
+                  }
+
+                  findViewById<Button>(R.id.btnPhoto).setOnClickListener {
+                      captureArScreenshot()
+                  }
+
+                  findViewById<Button>(R.id.btnFolders).setOnClickListener {
+                      openFoldersDialog()
+                  }
+
+                  findViewById<Button>(R.id.btnPdf).setOnClickListener {
+                      val snap = buildSnapshotOrWarn("Najpierw postaw minimum 2 punkty pomiaru.") ?: return@setOnClickListener
+                      val res = PdfReportGenerator.generateA4(this, snap)
+                      res.onSuccess { path ->
+                          Toast.makeText(this, "Zapisano PDF: $path", Toast.LENGTH_LONG).show()
+                      }.onFailure { err ->
+                          Toast.makeText(this, "Błąd PDF: ${err.message}", Toast.LENGTH_LONG).show()
+                      }
+                  }
+
+                  findViewById<Button>(R.id.btnCopyKm).setOnClickListener {
+                      val snap = buildSnapshotOrWarn("Najpierw postaw minimum 2 punkty pomiaru.") ?: return@setOnClickListener
+                      val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                      cm.setPrimaryClip(ClipData.newPlainText("KM1", snap.token))
+                      Toast.makeText(this, "Skopiowano: ${snap.token}", Toast.LENGTH_SHORT).show()
+                  }
+
+                  findViewById<Button>(R.id.btnWa).setOnClickListener {
+                      val snap = buildSnapshotOrWarn("Najpierw postaw minimum 2 punkty przed wysyłką.") ?: return@setOnClickListener
+                      val wallsText = snap.wallsMm.mapIndexed { i, w -> "${('A' + i)}=${w}mm" }.joinToString(", ")
+                      val msg = "Kaszmir Meble AR v1.5\nZabudowa: ${snap.kind} (${snap.layout})\nŚciany: $wallsText (netto ${snap.netMm} mm)\nWysokość: ${snap.heightMm} mm | Głębokość: ${snap.depthMm} mm\nDekor: ${snap.decorLabel} (${snap.decorCode}) | ${snap.ledLabel}\nDRC: ${snap.drcSummary}\nOrientacyjnie: ${snap.priceRange}\n${snap.token}"
+                      val url = "https://wa.me/48500310600?text=${URLEncoder.encode(msg, "UTF-8")}"
+                      startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                  }
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                      ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 1001)
+                      return
+                  }
+                  startOrResumeArSession()
+              }
+
+              override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+                  if (requestCode == 1001) {
+                      if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                          startOrResumeArSession()
+                      } else {
+                          txtStatus.text = "Brak zgody na aparat — włącz uprawnienie Kamery w Ustawieniach"
+                      }
+                  }
+              }
+
+              private fun startOrResumeArSession() {
+                  try {
+                      if (session == null) {
+                          when (ArCoreApk.getInstance().requestInstall(this, !installRequested)) {
+                              ArCoreApk.InstallStatus.INSTALL_REQUESTED -> {
+                                  installRequested = true
+                                  return
+                              }
+                              ArCoreApk.InstallStatus.INSTALLED -> Unit
+                          }
+                          session = Session(this).apply {
+                              configure(Config(this).apply {
+                                  planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
+                                  focusMode = Config.FocusMode.AUTO
+                              })
+                          }
+                          textureBound = false
+                      }
+                      session?.resume()
+                      surfaceView.onResume()
+                  } catch (e: Exception) {
+                      txtStatus.text = "ARCore niedostępny na tym telefonie: ${e.message ?: e.javaClass.simpleName}"
+                  }
+              }
+
+              override fun onPause() {
+                  super.onPause()
+                  surfaceView.onPause()
+                  session?.pause()
+              }
+
+              override fun onDestroy() {
+                  surfaceView.queueEvent {
+                      anchorsGl.forEach { try { it.detach() } catch (_: Throwable) {} }
+                      anchorsGl.clear()
+                  }
+                  try { session?.close() } catch (_: Throwable) {}
+                  session = null
+                  super.onDestroy()
+              }
+
+              override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+                  GLES20.glClearColor(0.07f, 0.07f, 0.07f, 1.0f)
+                  backgroundRenderer.createOnGlThread()
+                  furnitureRenderer.createOnGlThread()
+                  glReady = true
+                  textureBound = false
+              }
+
+              override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+                  GLES20.glViewport(0, 0, width, height)
+                  viewportWidth = width
+                  viewportHeight = height
+                  viewportChanged = true
+              }
+
+              @Suppress("DEPRECATION")
+              private fun currentRotation(): Int =
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display?.rotation ?: 0
+                  else windowManager.defaultDisplay.rotation
+
+              override fun onDrawFrame(gl: GL10?) {
+                  GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+                  val activeSession = session ?: return
+                  if (!glReady || backgroundRenderer.textureId == -1) return
+
+                  try {
+                      if (!textureBound) {
+                          activeSession.setCameraTextureName(backgroundRenderer.textureId)
+                          textureBound = true
+                      }
+                      if (viewportChanged) {
+                          activeSession.setDisplayGeometry(currentRotation(), viewportWidth, viewportHeight)
+                          viewportChanged = false
+                      }
+
+                      val frame = activeSession.update()
+                      backgroundRenderer.draw(frame)
+
+                      var pointsChanged = false
+
+                      if (clearRequested.compareAndSet(true, false)) {
+                          anchorsGl.forEach { try { it.detach() } catch (_: Throwable) {} }
+                          anchorsGl.clear()
+                          pointsChanged = true
+                      }
+
+                      if (undoRequested.compareAndSet(true, false)) {
+                          if (anchorsGl.isNotEmpty()) {
+                              try { anchorsGl.removeAt(anchorsGl.lastIndex).detach() } catch (_: Throwable) {}
+                              pointsChanged = true
+                          }
+                      }
+
+                      if (frame.camera.trackingState == TrackingState.TRACKING && addPointRequested.compareAndSet(true, false)) {
+                          val hits = frame.hitTest(viewportWidth / 2f, viewportHeight / 2f)
+                          val validHit = hits.firstOrNull { h ->
+                              val t = h.trackable
+                              t is Plane && t.isPoseInPolygon(h.hitPose)
+                          } ?: hits.firstOrNull()
+                          if (validHit != null) {
+                              if (anchorsGl.size < 4) {
+                                  anchorsGl.add(validHit.createAnchor())
+                                  pointsChanged = true
+                              }
+                          } else {
+                              runOnUiThread { txtStatus.text = "Poruszaj powoli telefonem, aby wykryć podłogę przy ścianie" }
+                          }
+                      }
+
+                      val pts = ArrayList<FloatArray>(anchorsGl.size)
+                      for (a in anchorsGl) {
+                          val p = a.pose
+                          pts.add(floatArrayOf(p.tx(), p.ty(), p.tz()))
+                      }
+
+                      if (pointsChanged) {
+                          lastPointsSnapshot = pts
+                          updateMeasurementUi(pts)
+                      } else if (pts.isNotEmpty()) {
+                          lastPointsSnapshot = pts
+                      }
+
+                      if (frame.camera.trackingState == TrackingState.TRACKING && pts.isNotEmpty()) {
+                          frame.camera.getViewMatrix(viewMatrix, 0)
+                          frame.camera.getProjectionMatrix(projMatrix, 0, 0.1f, 50.0f)
+                          val cp = frame.camera.displayOrientedPose
+                          camPos[0] = cp.tx()
+                          camPos[1] = cp.ty()
+                          camPos[2] = cp.tz()
+                          furnitureRenderer.drawScene(pts, camPos, viewMatrix, projMatrix)
+                      }
+                  } catch (e: Throwable) {
+                      val now = System.currentTimeMillis()
+                      if (now - lastErrorMs > 2000L) {
+                          lastErrorMs = now
+                          runOnUiThread {
+                              txtStatus.text = "Klatka AR: ${e.message ?: e.javaClass.simpleName}"
+                          }
+                      }
+                  }
+              }
+
+              private fun computeMetrics(pts: List<FloatArray>): Triple<List<Int>, Int, List<Int>> {
+                  val walls = mutableListOf<Int>()
+                  for (i in 0 until pts.size - 1) {
+                      val dx = pts[i + 1][0] - pts[i][0]
+                      val dz = pts[i + 1][2] - pts[i][2]
+                      walls.add((sqrt(dx * dx + dz * dz) * 1000f).roundToInt())
+                  }
+                  val depthMm = depthsCm[depthIdx] * 10
+                  val corners = max(0, walls.size - 1)
+                  val grossMm = walls.sum()
+                  val netMm = max(0, grossMm - corners * depthMm)
+
+                  val angles = mutableListOf<Int>()
+                  for (i in 1 until pts.size - 1) {
+                      val v1x = pts[i - 1][0] - pts[i][0]
+                      val v1z = pts[i - 1][2] - pts[i][2]
+                      val v2x = pts[i + 1][0] - pts[i][0]
+                      val v2z = pts[i + 1][2] - pts[i][2]
+                      val l1 = sqrt(v1x * v1x + v1z * v1z)
+                      val l2 = sqrt(v2x * v2x + v2z * v2z)
+                      if (l1 > 0.05f && l2 > 0.05f) {
+                          val cosA = ((v1x * v2x + v1z * v2z) / (l1 * l2)).coerceIn(-1f, 1f)
+                          val deg = Math.toDegrees(acos(cosA.toDouble())).roundToInt()
+                          angles.add(deg)
+                      }
+                  }
+                  return Triple(walls, netMm, angles)
+              }
+
+              private fun calcDrcSummary(wallsMm: List<Int>): String {
+                  if (wallsMm.isEmpty()) return "Brak ścian"
+                  val depthMm = depthsCm[depthIdx] * 10
+                  val parts = wallsMm.mapIndexed { idx, w ->
+                      val effW = if (idx > 0) max(300, w - depthMm) else w
+                      if (isWardrobe) {
+                          val doors = max(2, ceil(effW / 650.0).toInt())
+                          val leaf = max(1, (effW - (doors + 1) * 3) / doors)
+                          "${('A' + idx)}: $doors skrz. × ${leaf}mm (≤650)"
+                      } else {
+                          val mods = max(2, ceil(effW / 600.0).toInt())
+                          "${('A' + idx)}: $mods mod. (≤600, GTV)"
+                      }
+                  }
+                  return parts.joinToString(" | ")
+              }
+
+              private fun calcPriceRange(netMm: Int): String {
+                  if (netMm <= 0) return "-- zł"
+                  val mb = netMm / 1000.0
+                  val baseRate = if (isWardrobe) 2400.0 else 4400.0
+                  val hMult = if (heightsCm[heightIdx] >= 280) 1.07 else 1.0
+                  val est = mb * baseRate * hMult
+                  val minP = (Math.round((est * 0.95) / 50.0) * 50).toInt()
+                  val maxP = (Math.round((est * 1.10) / 50.0) * 50).toInt()
+                  return String.format(Locale("pl", "PL"), "%,d – %,d zł", minP, maxP)
+              }
+
+              private fun layoutCode(wallCount: Int): String = when (wallCount) {
+                  0, 1 -> "I"
+                  2 -> "L"
+                  else -> "U"
+              }
+
+              private fun buildSnapshotOrWarn(warnMsg: String): SavedMeasurement? {
+                  val pts = lastPointsSnapshot
+                  if (pts.size < 2) {
+                      Toast.makeText(this, warnMsg, Toast.LENGTH_SHORT).show()
+                      return null
+                  }
+                  val (walls, netMm, angles) = computeMetrics(pts)
+                  val layout = layoutCode(walls.size)
+                  val kindLabel = if (isWardrobe) "Szafa" else "Kuchnia"
+                  val kindToken = if (isWardrobe) "szafa" else "kuchnia"
+                  val hMm = heightsCm[heightIdx] * 10
+                  val dMm = depthsCm[depthIdx] * 10
+                  val dec = decors[decorIdx]
+                  val drc = calcDrcSummary(walls)
+                  val price = calcPriceRange(netMm)
+                  val wPart = walls.mapIndexed { i, w -> "w${('A' + i)}=$w" }.joinToString("|")
+                  val angPart = if (angles.isNotEmpty()) "|ang=${angles.joinToString(",")}" else ""
+                  val token = "KM1|src=ar_apk_v15|typ=$kindToken|uklad=$layout|$wPart|net=$netMm|h=$hMm|d=$dMm|decor=${dec.code}|led=${ledTokens[ledIdx]}$angPart"
+
+                  return SavedMeasurement(
+                      id = "m_${System.currentTimeMillis()}",
+                      date = ProjectStore.nowStamp(),
+                      name = "$kindLabel $layout (${netMm}mm)",
+                      kind = kindLabel,
+                      layout = layout,
+                      wallsMm = walls,
+                      netMm = netMm,
+                      anglesDeg = angles,
+                      heightMm = hMm,
+                      depthMm = dMm,
+                      decorLabel = dec.label,
+                      decorCode = dec.code,
+                      ledLabel = ledLabels[ledIdx],
+                      drcSummary = drc,
+                      priceRange = price,
+                      token = token
+                  )
+              }
+
+              private fun updateMeasurementUi(pts: List<FloatArray>) {
+                  val (walls, netMm, angles) = computeMetrics(pts)
+                  val kindLabel = if (isWardrobe) "Szafa" else "Kuchnia"
+                  val layout = layoutCode(walls.size)
+                  val dec = decors[decorIdx]
+                  val infoLine = "W: ${heightsCm[heightIdx]} cm · Gł: ${depthsCm[depthIdx]} cm · ${dec.label} (${dec.code}) · ${ledLabels[ledIdx]}"
+
+                  runOnUiThread {
+                      if (walls.isEmpty()) {
+                          txtStatus.text = if (pts.size == 1) "Punkt P1 zapisany — wyceluj w P2 i kliknij + Punkt"
+                          else "Kaszmir AR v1.5 · Wyceluj w róg przy podłodze i kliknij + Punkt"
+                          txtMeasure.text = "0 mm · Punkty: ${pts.size} · $kindLabel ($layout)"
+                          txtPrice.text = infoLine
+                      } else {
+                          val wallsText = walls.mapIndexed { i, w -> "${('A' + i)}:${w}" }.joinToString(" + ")
+                          val angText = if (angles.isNotEmpty()) " · Kąt: ${angles.joinToString("/")}\u00B0" else ""
+                          val drc = calcDrcSummary(walls)
+                          val price = calcPriceRange(netMm)
+                          txtStatus.text = "DRC: $drc"
+                          txtMeasure.text = "$wallsText mm (netto $netMm)$angText"
+                          txtPrice.text = "$price · $infoLine"
+                      }
+                  }
+              }
+
+              private fun openFoldersDialog() {
+                  val items = projectStore.loadAll()
+                  val labels = ArrayList<String>()
+                  labels.add("+ Zapisz bieżący pomiar w folderze")
+                  for (it in items) {
+                      labels.add("${it.name} · ${it.date} (${it.priceRange})")
+                  }
+
+                  AlertDialog.Builder(this)
+                      .setTitle("Foldery pomiarów (${items.size})")
+                      .setItems(labels.toTypedArray()) { _, which ->
+                          if (which == 0) {
+                              val snap = buildSnapshotOrWarn("Postaw min. 2 punkty, aby zapisać pomiar.") ?: return@setItems
+                              val input = EditText(this).apply { setText(snap.name) }
+                              AlertDialog.Builder(this)
+                                  .setTitle("Nazwa folderu / klienta")
+                                  .setView(input)
+                                  .setPositiveButton("Zapisz") { _, _ ->
+                                      val customName = input.text.toString().trim().ifEmpty { snap.name }
+                                      projectStore.save(snap.copy(name = customName))
+                                      Toast.makeText(this, "Zapisano: $customName", Toast.LENGTH_SHORT).show()
+                                  }
+                                  .setNegativeButton("Anuluj", null)
+                                  .show()
+                          } else {
+                              val selIdx = which - 1
+                              val sel = items[selIdx]
+                              AlertDialog.Builder(this)
+                                  .setTitle(sel.name)
+                                  .setMessage("Data: ${sel.date}\nUkład: ${sel.kind} ${sel.layout}\nNetto: ${sel.netMm} mm | W: ${sel.heightMm} | Gł: ${sel.depthMm}\nDekor: ${sel.decorLabel} (${sel.decorCode})\nDRC: ${sel.drcSummary}\nCena: ${sel.priceRange}\n\n${sel.token}")
+                                  .setPositiveButton("PDF A4") { _, _ ->
+                                      PdfReportGenerator.generateA4(this, sel).onSuccess { p ->
+                                          Toast.makeText(this, "Zapisano PDF: $p", Toast.LENGTH_LONG).show()
+                                      }.onFailure { e ->
+                                          Toast.makeText(this, "Błąd PDF: ${e.message}", Toast.LENGTH_LONG).show()
+                                      }
+                                  }
+                                  .setNeutralButton("Kopiuj KM1|") { _, _ ->
+                                      val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                      cm.setPrimaryClip(ClipData.newPlainText("KM1", sel.token))
+                                      Toast.makeText(this, "Skopiowano KM1|", Toast.LENGTH_SHORT).show()
+                                  }
+                                  .setNegativeButton("Usuń") { _, _ ->
+                                      projectStore.deleteAt(selIdx)
+                                      Toast.makeText(this, "Usunięto z folderów", Toast.LENGTH_SHORT).show()
+                                  }
+                                  .show()
+                          }
+                      }
+                      .setNegativeButton("Zamknij", null)
+                      .show()
+              }
+
+              private fun captureArScreenshot() {
+                  if (surfaceView.width <= 0 || surfaceView.height <= 0) return
+                  val bmp = Bitmap.createBitmap(surfaceView.width, surfaceView.height, Bitmap.Config.ARGB_8888)
+                  PixelCopy.request(surfaceView, bmp, { copyResult ->
+                      if (copyResult != PixelCopy.SUCCESS) {
+                          Toast.makeText(this, "Nie udało się zapisać kadru AR (kod $copyResult)", Toast.LENGTH_SHORT).show()
+                          return@request
+                      }
+                      val canvas = Canvas(bmp)
+                      val barPaint = Paint().apply { color = Color.parseColor("#CC171716") }
+                      canvas.drawRect(0f, 0f, bmp.width.toFloat(), 110f, barPaint)
+                      val tPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                          color = Color.parseColor("#E8CF9D")
+                          textSize = 30f
+                          typeface = Typeface.DEFAULT_BOLD
+                      }
+                      val sPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                          color = Color.WHITE
+                          textSize = 24f
+                      }
+                      canvas.drawText("KASZMIR MEBLE AR · 500 310 600", 24f, 44f, tPaint)
+                      canvas.drawText(txtMeasure.text.toString(), 24f, 84f, sPaint)
+
+                      val saved = saveJpegToGallery(bmp)
+                      Toast.makeText(this, saved, Toast.LENGTH_LONG).show()
+                  }, Handler(Looper.getMainLooper()))
+              }
+
+              private fun saveJpegToGallery(bitmap: Bitmap): String {
+                  return try {
+                      val fileName = "KaszmirAR_${System.currentTimeMillis() % 1000000}.jpg"
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                          val values = ContentValues().apply {
+                              put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                              put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                              put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/KaszmirAR")
+                              put(MediaStore.MediaColumns.IS_PENDING, 1)
+                          }
+                          val resolver = contentResolver
+                          val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                              ?: return "Błąd zapisu zdjęcia"
+                          resolver.openOutputStream(uri)?.use { out ->
+                              bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                          }
+                          val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                          resolver.update(uri, done, null, null)
+                          "Zapisano zdjęcie: Pictures/KaszmirAR/$fileName"
+                      } else {
+                          val dir = File(getExternalFilesDir(Environment.DIRECTORY_PICTURES), "KaszmirAR")
+                          dir.mkdirs()
+                          val f = File(dir, fileName)
+                          FileOutputStream(f).use { out -> bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out) }
+                          "Zapisano zdjęcie: ${f.absolutePath}"
+                      }
+                  } catch (e: Exception) {
+                      "Błąd zapisu zdjęcia: ${e.message}"
+                  }
+              }
+          }
+          EOF
+
+      - name: Build Debug APK
+        working-directory: android-ar
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload KaszmirAR-debug-apk artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: KaszmirAR-debug-apk
+          path: android-ar/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
