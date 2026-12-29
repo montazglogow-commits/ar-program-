@@ -1,0 +1,122 @@
+name: Build Kaszmir AR v2.0 APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'android-ar/**'
+      - '.github/workflows/build-apk.yml'
+
+permissions:
+  contents: read
+
+env:
+  PUBLIC_RELEASES_REPO: montazglogow-commits/kaszmir-ar-releases
+  RELEASE_TAG: v2.0
+  APK_NAME: KaszmirAR-v2.0-debug.apk
+  LATEST_APK_NAME: KaszmirAR-latest.apk
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-ar
+
+    steps:
+      - name: Checkout private repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Restore persistent debug keystore (optional)
+        if: ${{ secrets.KM_DEBUG_KEYSTORE_BASE64 != '' }}
+        run: |
+          mkdir -p "$HOME/.android"
+          echo "${{ secrets.KM_DEBUG_KEYSTORE_BASE64 }}" | base64 -d > "$HOME/.android/debug.keystore"
+
+      - name: Build Debug APK (v2.0)
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleDebug --no-daemon --stacktrace
+          else
+            gradle assembleDebug --no-daemon --stacktrace
+          fi
+
+      - name: Prepare versioned and latest APK files
+        run: |
+          OUT_DIR="app/build/outputs/apk/debug"
+          VERSIONED_APK="$OUT_DIR/${APK_NAME}"
+          LATEST_APK="$OUT_DIR/${LATEST_APK_NAME}"
+
+          if [ ! -f "$VERSIONED_APK" ]; then
+            FOUND=$(find "$OUT_DIR" -maxdepth 1 -name "*.apk" ! -name "${LATEST_APK_NAME}" | head -n 1)
+            if [ -z "$FOUND" ]; then
+              echo "Nie znaleziono zbudowanego pliku APK w $OUT_DIR"
+              exit 1
+            fi
+            cp "$FOUND" "$VERSIONED_APK"
+          fi
+
+          cp "$VERSIONED_APK" "$LATEST_APK"
+          ls -lh "$VERSIONED_APK" "$LATEST_APK"
+
+      - name: Print APK signing certificate SHA-256
+        run: |
+          KEYSTORE="$HOME/.android/debug.keystore"
+          if [ -f "$KEYSTORE" ]; then
+            keytool -list -v -keystore "$KEYSTORE" -alias androiddebugkey -storepass android -keypass android | grep -E "SHA256:|SHA-256:" || true
+          fi
+
+      - name: Upload workflow backup artifact (private)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APK_NAME }}
+          path: android-ar/app/build/outputs/apk/debug/${{ env.APK_NAME }}
+          retention-days: 30
+
+      - name: Publish versioned and latest APK to public Releases repository
+        env:
+          GH_TOKEN: ${{ secrets.PUBLIC_RELEASE_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "BLAD: Brak sekretu PUBLIC_RELEASE_TOKEN w Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+          OUT_DIR="app/build/outputs/apk/debug"
+          VERSIONED_APK="$OUT_DIR/${APK_NAME}"
+          LATEST_APK="$OUT_DIR/${LATEST_APK_NAME}"
+
+          if gh release view "$RELEASE_TAG" --repo "$PUBLIC_RELEASES_REPO" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$VERSIONED_APK" "$LATEST_APK" \
+              --repo "$PUBLIC_RELEASES_REPO" \
+              --clobber
+            gh release edit "$RELEASE_TAG" \
+              --repo "$PUBLIC_RELEASES_REPO" \
+              --latest
+          else
+            gh release create "$RELEASE_TAG" "$VERSIONED_APK" "$LATEST_APK" \
+              --repo "$PUBLIC_RELEASES_REPO" \
+              --latest \
+              --title "Kaszmir AR ${RELEASE_TAG}" \
+              --notes "Oficjalny plik instalacyjny Kaszmir AR ${RELEASE_TAG} (Android 8.0+, ARCore + Depth API, AR Ceiling Scan, CSV Daro/Rozrys PRO UTF-8 BOM, PDF A4, KM1|)."
+          fi
+
+          echo "========================================================"
+          echo "STALY LINK DO NAJNOWSZEJ WERSJI (ZAPISZ I WYSYLAJ ODBIORCOM):"
+          echo "https://github.com/${PUBLIC_RELEASES_REPO}/releases/latest/download/${LATEST_APK_NAME}"
+          echo "LINK KONKRETNEJ WERSJI (${RELEASE_TAG}):"
+          echo "https://github.com/${PUBLIC_RELEASES_REPO}/releases/download/${RELEASE_TAG}/${APK_NAME}"
+          echo "========================================================"
