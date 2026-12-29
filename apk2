@@ -1,4 +1,4 @@
-name: Build Kaszmir AR Debug APK
+name: Build Kaszmir AR Debu APK
 
 on:
   push:
