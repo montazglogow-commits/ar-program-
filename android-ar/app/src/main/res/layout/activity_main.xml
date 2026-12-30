@@ -1,38 +1,292 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#121211"
-    android:gravity="center"
-    android:orientation="vertical"
-    android:padding="24dp">
+    android:background="#121211">
 
-    <TextView
-        android:id="@+id/title"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="Kaszmir AR"
-        android:textColor="#E8CF9D"
-        android:textSize="28sp"
-        android:textStyle="bold" />
+    <android.opengl.GLSurfaceView
+        android:id="@+id/surfaceView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
 
-    <TextView
-        android:id="@+id/version"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:text="Wersja 2.0"
-        android:textColor="#F5F1EB"
-        android:textSize="16sp" />
+    <View
+        android:id="@+id/crosshair"
+        android:layout_width="22dp"
+        android:layout_height="22dp"
+        android:layout_gravity="center"
+        android:alpha="0.88"
+        android:background="@android:drawable/presence_online" />
 
-    <TextView
-        android:id="@+id/status"
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="32dp"
-        android:gravity="center"
-        android:lineSpacingExtra="4dp"
-        android:text="Gotowe do instalacji\nKamera i pomiar przestrzeni"
-        android:textColor="#CFC7BA"
-        android:textSize="16sp" />
-</LinearLayout>
+        android:layout_gravity="top"
+        android:layout_margin="10dp"
+        android:background="#D9171716"
+        android:orientation="vertical"
+        android:padding="10dp">
+
+        <TextView
+            android:id="@+id/txtStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Kaszmir AR v2.1 · Skanuj podłogę i kliknij + Punkt"
+            android:textColor="#E8CF9D"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/txtMeasure"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:text="0 mm · Punkty: 0 · Kuchnia (I)"
+            android:textColor="#F5F1EB"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/txtPrice"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:text="W: 260 cm · Gł: 60 cm · Kaszmir 5981 BS · COB 3000K"
+            android:textColor="#CFC7BA"
+            android:textSize="11sp" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="end|center_vertical"
+        android:layout_marginEnd="8dp"
+        android:background="#CC171716"
+        android:orientation="vertical"
+        android:padding="4dp">
+
+        <Button
+            android:id="@+id/btnViewMode"
+            android:layout_width="80dp"
+            android:layout_height="38dp"
+            android:backgroundTint="#C8A96E"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:padding="2dp"
+            android:text="X-Ray"
+            android:textAllCaps="false"
+            android:textColor="#141413"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/btnKind"
+            android:layout_width="80dp"
+            android:layout_height="38dp"
+            android:layout_marginTop="4dp"
+            android:backgroundTint="#2B2926"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:padding="2dp"
+            android:text="Kuchnia"
+            android:textAllCaps="false"
+            android:textColor="#E8CF9D"
+            android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/btnHeight"
+            android:layout_width="80dp"
+            android:layout_height="38dp"
+            android:layout_marginTop="4dp"
+            android:backgroundTint="#2B2926"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:padding="2dp"
+            android:text="W: 260"
+            android:textAllCaps="false"
+            android:textColor="#F5F1EB"
+            android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/btnDepth"
+            android:layout_width="80dp"
+            android:layout_height="38dp"
+            android:layout_marginTop="4dp"
+            android:backgroundTint="#2B2926"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:padding="2dp"
+            android:text="Gł: 60"
+            android:textAllCaps="false"
+            android:textColor="#F5F1EB"
+            android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/btnDecor"
+            android:layout_width="80dp"
+            android:layout_height="38dp"
+            android:layout_marginTop="4dp"
+            android:backgroundTint="#2B2926"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:padding="2dp"
+            android:text="Kaszmir"
+            android:textAllCaps="false"
+            android:textColor="#F5F1EB"
+            android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/btnLed"
+            android:layout_width="80dp"
+            android:layout_height="38dp"
+            android:layout_marginTop="4dp"
+            android:backgroundTint="#2B2926"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:padding="2dp"
+            android:text="LED 3K"
+            android:textAllCaps="false"
+            android:textColor="#FFE0A3"
+            android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/btnPhoto"
+            android:layout_width="80dp"
+            android:layout_height="38dp"
+            android:layout_marginTop="4dp"
+            android:backgroundTint="#374151"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:padding="2dp"
+            android:text="Zrzut"
+            android:textAllCaps="false"
+            android:textColor="#FFFFFF"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:layout_margin="8dp"
+        android:background="#E0171716"
+        android:orientation="horizontal"
+        android:padding="5dp">
+
+        <Button
+            android:id="@+id/btnAddPoint"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_weight="1.25"
+            android:backgroundTint="#C8A96E"
+            android:insetLeft="0dp"
+            android:insetTop="0dp"
+            android:insetRight="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:padding="2dp"
+            android:text="+ Punkt"
+            android:textAllCaps="false"
+            android:textColor="#141413"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/btnUndo"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_marginStart="4dp"
+            android:layout_weight="0.85"
+            android:backgroundTint="#2B2926"
+            android:insetLeft="0dp"
+            android:insetTop="0dp"
+            android:insetRight="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:padding="2dp"
+            android:text="Cofnij"
+            android:textAllCaps="false"
+            android:textColor="#F5F1EB"
+            android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/btnFolders"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_marginStart="4dp"
+            android:layout_weight="0.95"
+            android:backgroundTint="#2B2926"
+            android:insetLeft="0dp"
+            android:insetTop="0dp"
+            android:insetRight="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:padding="2dp"
+            android:text="Foldery"
+            android:textAllCaps="false"
+            android:textColor="#E8CF9D"
+            android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/btnPdf"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_marginStart="4dp"
+            android:layout_weight="0.75"
+            android:backgroundTint="#4B5563"
+            android:insetLeft="0dp"
+            android:insetTop="0dp"
+            android:insetRight="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:padding="2dp"
+            android:text="PDF"
+            android:textAllCaps="false"
+            android:textColor="#FFFFFF"
+            android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/btnCopyKm"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_marginStart="4dp"
+            android:layout_weight="0.8"
+            android:backgroundTint="#374151"
+            android:insetLeft="0dp"
+            android:insetTop="0dp"
+            android:insetRight="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:padding="2dp"
+            android:text="KM1|"
+            android:textAllCaps="false"
+            android:textColor="#FFFFFF"
+            android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/btnWa"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_marginStart="4dp"
+            android:layout_weight="0.75"
+            android:backgroundTint="#047857"
+            android:insetLeft="0dp"
+            android:insetTop="0dp"
+            android:insetRight="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:padding="2dp"
+            android:text="WA"
+            android:textAllCaps="false"
+            android:textColor="#FFFFFF"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+</FrameLayout>
