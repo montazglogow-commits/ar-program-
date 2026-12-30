@@ -46,7 +46,7 @@ object PdfReportGenerator {
                 textSize = 10.5f
                 typeface = Typeface.DEFAULT
             }
-            c.drawText("KASZMIR MEBLE — KARTA POMIARU AR (v2.2)", margin, 42f, titlePaint)
+            c.drawText("KASZMIR MEBLE — KARTA POMIARU AR (v2.3)", margin, 42f, titlePaint)
             c.drawText("Lubin / Dolny Slask · tel. 500 310 600 · info@kaszmir-meble.pl", margin, 68f, subPaint)
 
             val headPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -76,7 +76,11 @@ object PdfReportGenerator {
             y = drawWrapped(c, "Dlugosc netto zabudowy (po odjeciu zakladki naroznika): ${m.netMm} mm ($netMeters mb)", bodyPaint, margin, y, maxW) + 6f
 
             if (m.anglesDeg.isNotEmpty()) {
-                val angStr = m.anglesDeg.mapIndexed { i, deg -> "Naroznik ${i + 1}: ${deg}\u00B0" }.joinToString(" | ")
+                val angStr = m.anglesDeg.mapIndexed { i, deg ->
+                    val gapMm = (kotlin.math.abs(kotlin.math.tan(Math.toRadians(90.0 - deg))) * m.depthMm).let { kotlin.math.round(it).toInt() }
+                    val degStr = String.format(java.util.Locale("pl", "PL"), "%.1f", deg)
+                    "Naroznik ${i + 1}: $degStr\u00B0, szczelina blatu (${m.depthMm / 10} cm): ~$gapMm mm"
+                }.joinToString(" | ")
                 y = drawWrapped(c, "Katy naroznikow: $angStr", bodyPaint, margin, y, maxW) + 6f
             }
 

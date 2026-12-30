@@ -15,7 +15,7 @@ data class SavedMeasurement(
     val layout: String,
     val wallsMm: List<Int>,
     val netMm: Int,
-    val anglesDeg: List<Int>,
+    val anglesDeg: List<Double>,
     val heightMm: Int,
     val depthMm: Int,
     val decorLabel: String,
@@ -39,8 +39,8 @@ class ProjectStore(context: Context) {
             val walls = mutableListOf<Int>()
             for (j in 0 until wArr.length()) walls.add(wArr.optInt(j))
             val aArr = o.optJSONArray("anglesDeg") ?: JSONArray()
-            val angles = mutableListOf<Int>()
-            for (j in 0 until aArr.length()) angles.add(aArr.optInt(j))
+            val angles = mutableListOf<Double>()
+            for (j in 0 until aArr.length()) angles.add(aArr.optDouble(j))
             out.add(
                 SavedMeasurement(
                     id = o.optString("id"),

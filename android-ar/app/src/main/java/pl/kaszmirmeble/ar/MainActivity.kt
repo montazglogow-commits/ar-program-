@@ -48,11 +48,13 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+import kotlin.math.tan
 
 class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
 
@@ -285,7 +287,13 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         findViewById<Button>(R.id.btnWa).setOnClickListener {
             val snap = buildSnapshotOrWarn("Najpierw postaw minimum 2 punkty przed wysyłką.") ?: return@setOnClickListener
             val wallsText = snap.wallsMm.mapIndexed { i, w -> "${('A' + i)}=${w}mm" }.joinToString(", ")
-            val msg = "Kaszmir Meble AR v2.2\nZabudowa: ${snap.kind} (${snap.layout})\nŚciany: $wallsText (netto ${snap.netMm} mm)\nWysokość: ${snap.heightMm} mm | Głębokość: ${snap.depthMm} mm\nDekor: ${snap.decorLabel} (${snap.decorCode}) | ${snap.ledLabel}\nDRC: ${snap.drcSummary}\nOrientacyjnie: ${snap.priceRange}\n${snap.token}"
+            val angLine = if (snap.anglesDeg.isNotEmpty()) {
+                val parts = snap.anglesDeg.map { deg ->
+                    "${formatAnglePl(deg)}\u00B0 (szczelina blatu ~${countertopGapMm(deg, snap.depthMm)} mm)"
+                }
+                "\nKąt narożnika: " + parts.joinToString(" / ")
+            } else ""
+            val msg = "Kaszmir Meble AR v2.3\nZabudowa: ${snap.kind} (${snap.layout})\nŚciany: $wallsText (netto ${snap.netMm} mm)$angLine\nWysokość: ${snap.heightMm} mm | Głębokość: ${snap.depthMm} mm\nDekor: ${snap.decorLabel} (${snap.decorCode}) | ${snap.ledLabel}\nDRC: ${snap.drcSummary}\nOrientacyjnie: ${snap.priceRange}\n${snap.token}"
             val url = "https://wa.me/48500310600?text=${URLEncoder.encode(msg, "UTF-8")}"
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         }
@@ -455,12 +463,28 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                     else -> {
                         val hit = frame.hitTest(viewportWidth / 2f, viewportHeight / 2f)
                             .firstOrNull { h -> val t = h.trackable; t is Plane && t.isPoseInPolygon(h.hitPose) }
+                        val hitPlane = hit?.trackable as? Plane
+                        val wrongPlaneMsg: String? = when {
+                            hit == null -> null
+                            hitPlane?.type == Plane.Type.VERTICAL ->
+                                "Punkt odrzucony: to ściana pionowa. Wyceluj w ${if (heightStage == 1) "podłogę" else "sufit"} przy ścianie"
+                            heightStage == 1 && hitPlane?.type == Plane.Type.HORIZONTAL_DOWNWARD_FACING ->
+                                "Punkt odrzucony: to sufit, a czekam na podłogę. Wyceluj w podłogę przy ścianie"
+                            heightStage == 2 && hitPlane?.type == Plane.Type.HORIZONTAL_UPWARD_FACING ->
+                                "Punkt odrzucony: to podłoga/blat, a czekam na sufit. Wyceluj w sufit nad tym miejscem"
+                            else -> null
+                        }
                         if (hit == null) {
                             runOnUiThread {
                                 txtStatus.text = if (heightStage == 1)
                                     "Nie widzę pewnej podłogi — poruszaj powoli telefonem i wyceluj w podłogę przy ścianie"
                                 else
                                     "Nie widzę pewnego sufitu — poruszaj powoli telefonem i wyceluj w sufit przy ścianie"
+                            }
+                        } else if (wrongPlaneMsg != null) {
+                            runOnUiThread {
+                                txtStatus.text = wrongPlaneMsg
+                                Toast.makeText(this@MainActivity, wrongPlaneMsg, Toast.LENGTH_LONG).show()
                             }
                         } else if (heightStage == 1) {
                             heightFloorY = hit.hitPose.ty()
@@ -502,13 +526,46 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                         // Tylko pewna płaszczyzna — bez fallbacku na punkt w powietrzu.
                         val validHit = frame.hitTest(viewportWidth / 2f, viewportHeight / 2f)
                             .firstOrNull { h -> val t = h.trackable; t is Plane && t.isPoseInPolygon(h.hitPose) }
-                        if (validHit != null) {
-                            if (anchorsGl.size < 4) {
+                        if (validHit == null) {
+                            runOnUiThread { txtStatus.text = "Nie widzę pewnej płaszczyzny — poruszaj powoli telefonem, aby wykryć podłogę przy ścianie" }
+                        } else {
+                            // 2.3 / nr 5: zabezpieczenia przed błędnym punktem
+                            val plane = validHit.trackable as Plane
+                            val hp = validHit.hitPose
+                            val camPose = frame.camera.pose
+                            val distCamM = sqrt(
+                                (hp.tx() - camPose.tx()) * (hp.tx() - camPose.tx()) +
+                                (hp.ty() - camPose.ty()) * (hp.ty() - camPose.ty()) +
+                                (hp.tz() - camPose.tz()) * (hp.tz() - camPose.tz())
+                            )
+                            val lastPose = anchorsGl.lastOrNull()?.pose
+                            val distPrevM = if (lastPose == null) Float.MAX_VALUE else sqrt(
+                                (hp.tx() - lastPose.tx()) * (hp.tx() - lastPose.tx()) +
+                                (hp.tz() - lastPose.tz()) * (hp.tz() - lastPose.tz())
+                            )
+                            val heightDiffCm = if (lastPose == null) 0 else ((hp.ty() - lastPose.ty()) * 100f).roundToInt()
+                            val rejectMsg: String? = when {
+                                plane.type == Plane.Type.VERTICAL ->
+                                    "Punkt odrzucony: to ściana pionowa. Wyceluj w róg przy podłodze"
+                                plane.type == Plane.Type.HORIZONTAL_DOWNWARD_FACING ->
+                                    "Punkt odrzucony: to sufit. Wyceluj w róg przy podłodze"
+                                distCamM > 6f ->
+                                    "Punkt odrzucony: za daleko (${String.format(Locale("pl", "PL"), "%.1f", distCamM)} m). Podejdź bliżej — maks. ok. 6 m"
+                                distPrevM < 0.30f ->
+                                    "Punkt odrzucony: za blisko poprzedniego (${(distPrevM * 100f).roundToInt()} cm, minimum 30 cm). Wyceluj w następny róg"
+                                abs(heightDiffCm) > 50 ->
+                                    "Punkt odrzucony: jest ${abs(heightDiffCm)} cm ${if (heightDiffCm > 0) "wyżej" else "niżej"} niż poprzedni. Celuj przy podłodze, na tej samej wysokości"
+                                else -> null
+                            }
+                            if (rejectMsg != null) {
+                                runOnUiThread {
+                                    txtStatus.text = rejectMsg
+                                    Toast.makeText(this@MainActivity, rejectMsg, Toast.LENGTH_LONG).show()
+                                }
+                            } else if (anchorsGl.size < 4) {
                                 anchorsGl.add(validHit.createAnchor())
                                 pointsChanged = true
                             }
-                        } else {
-                            runOnUiThread { txtStatus.text = "Nie widzę pewnej płaszczyzny — poruszaj powoli telefonem, aby wykryć podłogę przy ścianie" }
                         }
                     }
                 }
@@ -556,7 +613,26 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         else -> "brak pozycji"
     }
 
-    private fun computeMetrics(pts: List<FloatArray>, applyManual: Boolean = true): Triple<List<Int>, Int, List<Int>> {
+    // 2.3 / nr 4: format kąta i szczelina blatu przy odchyleniu od 90°
+    private fun formatAnglePl(deg: Double): String =
+        String.format(Locale("pl", "PL"), "%.1f", deg)
+
+    private fun countertopGapMm(angleDeg: Double, depthMm: Int): Int =
+        (abs(tan(Math.toRadians(90.0 - angleDeg))) * depthMm).roundToInt()
+
+    private fun angleInfoText(angles: List<Double>): String {
+        if (angles.isEmpty()) return ""
+        val depthMm = depthsCm[depthIdx] * 10
+        val parts = angles.map { deg ->
+            val gap = countertopGapMm(deg, depthMm)
+            val gapNote = if (gap >= 5) "szczelina blatu (${depthsCm[depthIdx]} cm): ~$gap mm — docinać pod kątem"
+                          else "szczelina blatu: ~$gap mm — praktycznie prosto"
+            "${formatAnglePl(deg)}\u00B0, $gapNote"
+        }
+        return " · Kąt: " + parts.joinToString(" / ")
+    }
+
+    private fun computeMetrics(pts: List<FloatArray>, applyManual: Boolean = true): Triple<List<Int>, Int, List<Double>> {
         val walls = mutableListOf<Int>()
         for (i in 0 until pts.size - 1) {
             val dx = pts[i + 1][0] - pts[i][0]
@@ -569,7 +645,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val grossMm = walls.sum()
         val netMm = max(0, grossMm - corners * depthMm)
 
-        val angles = mutableListOf<Int>()
+        val angles = mutableListOf<Double>()
         for (i in 1 until pts.size - 1) {
             val v1x = pts[i - 1][0] - pts[i][0]
             val v1z = pts[i - 1][2] - pts[i][2]
@@ -579,7 +655,8 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             val l2 = sqrt(v2x * v2x + v2z * v2z)
             if (l1 > 0.05f && l2 > 0.05f) {
                 val cosA = ((v1x * v2x + v1z * v2z) / (l1 * l2)).coerceIn(-1f, 1f)
-                val deg = Math.toDegrees(acos(cosA.toDouble())).roundToInt()
+                // 2.3 / nr 4: kąt z dokładnością 0,1°
+                val deg = (Math.toDegrees(acos(cosA.toDouble())) * 10.0).roundToInt() / 10.0
                 angles.add(deg)
             }
         }
@@ -636,8 +713,12 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val drc = calcDrcSummary(walls)
         val price = calcPriceRange(netMm)
         val wPart = walls.mapIndexed { i, w -> "w${('A' + i)}=$w" }.joinToString("|")
-        val angPart = if (angles.isNotEmpty()) "|ang=${angles.joinToString(",")}" else ""
-        val token = "KM1|src=ar_apk_v22|typ=$kindToken|uklad=$layout|$wPart|net=$netMm|h=$hMm|d=$dMm|decor=${dec.code}|led=${ledTokens[ledIdx]}$angPart"
+        val angPart = if (angles.isNotEmpty()) {
+            val angVals = angles.joinToString(",") { String.format(Locale.US, "%.1f", it) }
+            val gapVals = angles.joinToString(",") { countertopGapMm(it, dMm).toString() }
+            "|ang=$angVals|gap=$gapVals"
+        } else ""
+        val token = "KM1|src=ar_apk_v23|typ=$kindToken|uklad=$layout|$wPart|net=$netMm|h=$hMm|d=$dMm|decor=${dec.code}|led=${ledTokens[ledIdx]}$angPart"
 
         return SavedMeasurement(
             id = "m_${System.currentTimeMillis()}",
@@ -670,12 +751,12 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         runOnUiThread {
             if (walls.isEmpty()) {
                 txtStatus.text = if (pts.size == 1) "Punkt P1 zapisany — wyceluj w P2 i kliknij + Punkt"
-                else "Kaszmir AR v2.2 · Wyceluj w róg przy podłodze i kliknij + Punkt"
+                else "Kaszmir AR v2.3 · Wyceluj w róg przy podłodze i kliknij + Punkt"
                 txtMeasure.text = "0 mm · Punkty: ${pts.size} · $kindLabel ($layout)"
                 txtPrice.text = infoLine
             } else {
                 val wallsText = walls.mapIndexed { i, w -> "${('A' + i)}:${w}${if (manualWallsMm.containsKey(i)) "*" else ""}" }.joinToString(" + ")
-                val angText = if (angles.isNotEmpty()) " · Kąt: ${angles.joinToString("/")}\u00B0" else ""
+                val angText = angleInfoText(angles)
                 val drc = calcDrcSummary(walls)
                 val price = calcPriceRange(netMm)
                 txtStatus.text = "DRC: $drc"

@@ -30,7 +30,7 @@
             android:id="@+id/txtStatus"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Kaszmir AR v2.2 · Skanuj podłogę i kliknij + Punkt"
+            android:text="Kaszmir AR v2.3 · Skanuj podłogę i kliknij + Punkt"
             android:textColor="#E8CF9D"
             android:textSize="12sp"
             android:textStyle="bold" />
