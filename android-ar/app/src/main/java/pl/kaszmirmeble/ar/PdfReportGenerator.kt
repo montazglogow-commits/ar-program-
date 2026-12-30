@@ -46,7 +46,7 @@ object PdfReportGenerator {
                 textSize = 10.5f
                 typeface = Typeface.DEFAULT
             }
-            c.drawText("KASZMIR MEBLE — KARTA POMIARU AR (v2.1)", margin, 42f, titlePaint)
+            c.drawText("KASZMIR MEBLE — KARTA POMIARU AR (v2.2)", margin, 42f, titlePaint)
             c.drawText("Lubin / Dolny Slask · tel. 500 310 600 · info@kaszmir-meble.pl", margin, 68f, subPaint)
 
             val headPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {

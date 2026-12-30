@@ -35,6 +35,7 @@ import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Config
 import com.google.ar.core.Plane
 import com.google.ar.core.Session
+import com.google.ar.core.TrackingFailureReason
 import com.google.ar.core.TrackingState
 import com.google.ar.core.exceptions.UnavailableArcoreNotInstalledException
 import com.google.ar.core.exceptions.UnavailableDeviceNotCompatibleException
@@ -43,6 +44,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
@@ -73,6 +75,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private lateinit var txtStatus: TextView
     private lateinit var txtMeasure: TextView
     private lateinit var txtPrice: TextView
+    private lateinit var txtTracking: TextView
     private lateinit var btnViewMode: Button
     private lateinit var btnKind: Button
     private lateinit var btnHeight: Button
@@ -94,8 +97,22 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
 
     private val anchorsGl = mutableListOf<Anchor>()
     private val addPointRequested = AtomicBoolean(false)
+    private val heightPointRequested = AtomicBoolean(false)
     private val undoRequested = AtomicBoolean(false)
     private val clearRequested = AtomicBoolean(false)
+
+    // 2.2 / nr 1: jakość śledzenia
+    @Volatile private var trackingOk = false
+    @Volatile private var trackingGoodSinceMs = 0L
+    @Volatile private var lastTrackingUi = ""
+
+    // 2.2 / nr 3: ręczne korekty ścian z miarki (indeks ściany -> mm)
+    private val manualWallsMm = ConcurrentHashMap<Int, Int>()
+
+    // 2.2 / nr 6: zmierzona wysokość do sufitu
+    @Volatile private var measuredHeightMm: Int? = null
+    @Volatile private var heightStage = 0 // 0=wył., 1=czekam na podłogę, 2=czekam na sufit
+    @Volatile private var heightFloorY = 0f
 
     @Volatile private var lastPointsSnapshot: List<FloatArray> = emptyList()
     @Volatile private var lastErrorMs: Long = 0L
@@ -125,6 +142,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         txtStatus = findViewById(R.id.txtStatus)
         txtMeasure = findViewById(R.id.txtMeasure)
         txtPrice = findViewById(R.id.txtPrice)
+        txtTracking = findViewById(R.id.txtTracking)
         btnViewMode = findViewById(R.id.btnViewMode)
         btnKind = findViewById(R.id.btnKind)
         btnHeight = findViewById(R.id.btnHeight)
@@ -146,19 +164,46 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private fun syncRendererConfig() {
         furnitureRenderer.viewMode = viewMode
         furnitureRenderer.isWardrobe = isWardrobe
-        furnitureRenderer.heightM = heightsCm[heightIdx] / 100f
+        furnitureRenderer.heightM = effectiveHeightMm() / 1000f
         furnitureRenderer.depthM = depthsCm[depthIdx] / 100f
         furnitureRenderer.decorIndex = decorIdx
         furnitureRenderer.ledMode = ledIdx
     }
 
+    private fun effectiveHeightMm(): Int = measuredHeightMm ?: (heightsCm[heightIdx] * 10)
+
+    private fun heightLabel(): String =
+        measuredHeightMm?.let { "$it mm (AR)" } ?: "${heightsCm[heightIdx]} cm"
+
+    private fun refreshHeightButton() {
+        btnHeight.text = measuredHeightMm?.let { "W: ${it / 10}*" } ?: "W: ${heightsCm[heightIdx]}"
+    }
+
     private fun bindButtons() {
         findViewById<Button>(R.id.btnAddPoint).setOnClickListener {
+            if (heightStage > 0) {
+                if (!trackingOk) {
+                    Toast.makeText(this, "Śledzenie słabe — poruszaj powoli telefonem, punkt zablokowany", Toast.LENGTH_SHORT).show()
+                } else {
+                    heightPointRequested.set(true)
+                }
+                return@setOnClickListener
+            }
+            if (!trackingOk) {
+                txtStatus.text = "Śledzenie słabe — poruszaj powoli telefonem. Punkt zablokowany, żeby nie zapisać pomiaru z powietrza"
+                Toast.makeText(this, "Śledzenie słabe — punkt zablokowany", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
             if (lastPointsSnapshot.size >= 4) {
                 AlertDialog.Builder(this)
                     .setTitle("Nowy pomiar?")
                     .setMessage("Masz już 4 punkty (układ U). Wyczyścić obecny pomiar i zacząć nowy?")
                     .setPositiveButton("Wyczyść") { _, _ ->
+                        manualWallsMm.clear()
+                        measuredHeightMm = null
+                        heightStage = 0
+                        refreshHeightButton()
+                        syncRendererConfig()
                         clearRequested.set(true)
                         addPointRequested.set(true)
                     }
@@ -187,12 +232,9 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             updateMeasurementUi(lastPointsSnapshot)
         }
 
-        btnHeight.setOnClickListener {
-            heightIdx = (heightIdx + 1) % heightsCm.size
-            btnHeight.text = "W: ${heightsCm[heightIdx]}"
-            syncRendererConfig()
-            updateMeasurementUi(lastPointsSnapshot)
-        }
+        btnHeight.setOnClickListener { showHeightDialog() }
+
+        findViewById<Button>(R.id.btnCorrect).setOnClickListener { showWallCorrectionDialog() }
 
         btnDepth.setOnClickListener {
             depthIdx = (depthIdx + 1) % depthsCm.size
@@ -243,7 +285,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         findViewById<Button>(R.id.btnWa).setOnClickListener {
             val snap = buildSnapshotOrWarn("Najpierw postaw minimum 2 punkty przed wysyłką.") ?: return@setOnClickListener
             val wallsText = snap.wallsMm.mapIndexed { i, w -> "${('A' + i)}=${w}mm" }.joinToString(", ")
-            val msg = "Kaszmir Meble AR v2.1\nZabudowa: ${snap.kind} (${snap.layout})\nŚciany: $wallsText (netto ${snap.netMm} mm)\nWysokość: ${snap.heightMm} mm | Głębokość: ${snap.depthMm} mm\nDekor: ${snap.decorLabel} (${snap.decorCode}) | ${snap.ledLabel}\nDRC: ${snap.drcSummary}\nOrientacyjnie: ${snap.priceRange}\n${snap.token}"
+            val msg = "Kaszmir Meble AR v2.2\nZabudowa: ${snap.kind} (${snap.layout})\nŚciany: $wallsText (netto ${snap.netMm} mm)\nWysokość: ${snap.heightMm} mm | Głębokość: ${snap.depthMm} mm\nDekor: ${snap.decorLabel} (${snap.decorCode}) | ${snap.ledLabel}\nDRC: ${snap.drcSummary}\nOrientacyjnie: ${snap.priceRange}\n${snap.token}"
             val url = "https://wa.me/48500310600?text=${URLEncoder.encode(msg, "UTF-8")}"
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         }
@@ -371,23 +413,104 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             if (undoRequested.compareAndSet(true, false)) {
                 if (anchorsGl.isNotEmpty()) {
                     try { anchorsGl.removeAt(anchorsGl.lastIndex).detach() } catch (_: Throwable) {}
+                    val wallCount = max(0, anchorsGl.size - 1)
+                    manualWallsMm.keys.removeAll { it >= wallCount }
                     pointsChanged = true
                 }
             }
 
-            if (frame.camera.trackingState == TrackingState.TRACKING && addPointRequested.compareAndSet(true, false)) {
-                val hits = frame.hitTest(viewportWidth / 2f, viewportHeight / 2f)
-                val validHit = hits.firstOrNull { h ->
-                    val t = h.trackable
-                    t is Plane && t.isPoseInPolygon(h.hitPose)
-                } ?: hits.firstOrNull()
-                if (validHit != null) {
-                    if (anchorsGl.size < 4) {
-                        anchorsGl.add(validHit.createAnchor())
-                        pointsChanged = true
+            // 2.2 / nr 1: wskaźnik jakości śledzenia + blokada punktu
+            val nowMs = System.currentTimeMillis()
+            val isTracking = frame.camera.trackingState == TrackingState.TRACKING
+            if (isTracking) {
+                if (!trackingOk) trackingGoodSinceMs = nowMs
+            } else {
+                trackingGoodSinceMs = 0L
+            }
+            trackingOk = isTracking
+            val trackingStable = isTracking && nowMs - trackingGoodSinceMs >= 400L
+            val trackingLabel = when {
+                trackingStable -> "Śledzenie: OK — możesz stawiać punkt"
+                isTracking -> "Śledzenie: wraca… poczekaj chwilę"
+                else -> "Śledzenie: SŁABE (${trackingReasonPl(frame.camera.trackingFailureReason)}) — poruszaj powoli telefonem"
+            }
+            if (trackingLabel != lastTrackingUi) {
+                lastTrackingUi = trackingLabel
+                val okNow = trackingStable
+                runOnUiThread {
+                    txtTracking.text = trackingLabel
+                    txtTracking.setTextColor(Color.parseColor(if (okNow) "#8FE388" else "#FFB86B"))
+                }
+            }
+
+            // Punkt wysokości (nr 6) ma pierwszeństwo przed punktem ściany.
+            if (heightPointRequested.compareAndSet(true, false)) {
+                when {
+                    !isTracking -> runOnUiThread {
+                        txtStatus.text = "Śledzenie słabe — punkt wysokości zablokowany. Poruszaj powoli telefonem i kliknij + Punkt jeszcze raz"
                     }
-                } else {
-                    runOnUiThread { txtStatus.text = "Poruszaj powoli telefonem, aby wykryć podłogę przy ścianie" }
+                    !trackingStable -> runOnUiThread {
+                        txtStatus.text = "Śledzenie dopiero wróciło — poczekaj chwilę i kliknij + Punkt jeszcze raz"
+                    }
+                    else -> {
+                        val hit = frame.hitTest(viewportWidth / 2f, viewportHeight / 2f)
+                            .firstOrNull { h -> val t = h.trackable; t is Plane && t.isPoseInPolygon(h.hitPose) }
+                        if (hit == null) {
+                            runOnUiThread {
+                                txtStatus.text = if (heightStage == 1)
+                                    "Nie widzę pewnej podłogi — poruszaj powoli telefonem i wyceluj w podłogę przy ścianie"
+                                else
+                                    "Nie widzę pewnego sufitu — poruszaj powoli telefonem i wyceluj w sufit przy ścianie"
+                            }
+                        } else if (heightStage == 1) {
+                            heightFloorY = hit.hitPose.ty()
+                            heightStage = 2
+                            runOnUiThread {
+                                txtStatus.text = "Podłoga zapisana. Teraz wyceluj w sufit nad tym miejscem i kliknij + Punkt"
+                            }
+                        } else if (heightStage == 2) {
+                            val hMm = (kotlin.math.abs(hit.hitPose.ty() - heightFloorY) * 1000f).roundToInt()
+                            if (hMm in 1800..3500) {
+                                measuredHeightMm = hMm
+                                heightStage = 0
+                                syncRendererConfig()
+                                updateMeasurementUi(lastPointsSnapshot)
+                                runOnUiThread {
+                                    refreshHeightButton()
+                                    txtStatus.text = "Wysokość zmierzona: $hMm mm — używam jej zamiast listy 240/260/280"
+                                    Toast.makeText(this@MainActivity, "Wysokość: $hMm mm", Toast.LENGTH_LONG).show()
+                                }
+                            } else {
+                                runOnUiThread {
+                                    txtStatus.text = "Wynik $hMm mm wygląda błędnie — wyceluj dokładniej w sufit i kliknij + Punkt jeszcze raz"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (addPointRequested.compareAndSet(true, false)) {
+                when {
+                    !isTracking -> runOnUiThread {
+                        txtStatus.text = "Śledzenie słabe — punkt zablokowany, nic nie zapisałem. Poruszaj powoli telefonem"
+                    }
+                    !trackingStable -> runOnUiThread {
+                        txtStatus.text = "Śledzenie dopiero wróciło — poczekaj chwilę i kliknij + Punkt jeszcze raz"
+                    }
+                    else -> {
+                        // Tylko pewna płaszczyzna — bez fallbacku na punkt w powietrzu.
+                        val validHit = frame.hitTest(viewportWidth / 2f, viewportHeight / 2f)
+                            .firstOrNull { h -> val t = h.trackable; t is Plane && t.isPoseInPolygon(h.hitPose) }
+                        if (validHit != null) {
+                            if (anchorsGl.size < 4) {
+                                anchorsGl.add(validHit.createAnchor())
+                                pointsChanged = true
+                            }
+                        } else {
+                            runOnUiThread { txtStatus.text = "Nie widzę pewnej płaszczyzny — poruszaj powoli telefonem, aby wykryć podłogę przy ścianie" }
+                        }
+                    }
                 }
             }
 
@@ -424,12 +547,22 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         }
     }
 
-    private fun computeMetrics(pts: List<FloatArray>): Triple<List<Int>, Int, List<Int>> {
+    private fun trackingReasonPl(reason: TrackingFailureReason?): String = when (reason) {
+        TrackingFailureReason.INSUFFICIENT_LIGHT -> "za ciemno"
+        TrackingFailureReason.EXCESSIVE_MOTION -> "za szybki ruch"
+        TrackingFailureReason.INSUFFICIENT_FEATURES -> "za mało szczegółów w kadrze"
+        TrackingFailureReason.CAMERA_UNAVAILABLE -> "kamera niedostępna"
+        TrackingFailureReason.BAD_STATE -> "AR się restartuje"
+        else -> "brak pozycji"
+    }
+
+    private fun computeMetrics(pts: List<FloatArray>, applyManual: Boolean = true): Triple<List<Int>, Int, List<Int>> {
         val walls = mutableListOf<Int>()
         for (i in 0 until pts.size - 1) {
             val dx = pts[i + 1][0] - pts[i][0]
             val dz = pts[i + 1][2] - pts[i][2]
-            walls.add((sqrt(dx * dx + dz * dz) * 1000f).roundToInt())
+            val measuredMm = (sqrt(dx * dx + dz * dz) * 1000f).roundToInt()
+            walls.add(if (applyManual) (manualWallsMm[i] ?: measuredMm) else measuredMm)
         }
         val depthMm = depthsCm[depthIdx] * 10
         val corners = max(0, walls.size - 1)
@@ -474,7 +607,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         if (netMm <= 0) return "-- zł"
         val mb = netMm / 1000.0
         val baseRate = if (isWardrobe) 2400.0 else 4400.0
-        val hMult = if (heightsCm[heightIdx] >= 280) 1.07 else 1.0
+        val hMult = if (effectiveHeightMm() >= 2800) 1.07 else 1.0
         val est = mb * baseRate * hMult
         val minP = (Math.round((est * 0.95) / 50.0) * 50).toInt()
         val maxP = (Math.round((est * 1.10) / 50.0) * 50).toInt()
@@ -497,14 +630,14 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val layout = layoutCode(walls.size)
         val kindLabel = if (isWardrobe) "Szafa" else "Kuchnia"
         val kindToken = if (isWardrobe) "szafa" else "kuchnia"
-        val hMm = heightsCm[heightIdx] * 10
+        val hMm = effectiveHeightMm()
         val dMm = depthsCm[depthIdx] * 10
         val dec = decors[decorIdx]
         val drc = calcDrcSummary(walls)
         val price = calcPriceRange(netMm)
         val wPart = walls.mapIndexed { i, w -> "w${('A' + i)}=$w" }.joinToString("|")
         val angPart = if (angles.isNotEmpty()) "|ang=${angles.joinToString(",")}" else ""
-        val token = "KM1|src=ar_apk_v15|typ=$kindToken|uklad=$layout|$wPart|net=$netMm|h=$hMm|d=$dMm|decor=${dec.code}|led=${ledTokens[ledIdx]}$angPart"
+        val token = "KM1|src=ar_apk_v22|typ=$kindToken|uklad=$layout|$wPart|net=$netMm|h=$hMm|d=$dMm|decor=${dec.code}|led=${ledTokens[ledIdx]}$angPart"
 
         return SavedMeasurement(
             id = "m_${System.currentTimeMillis()}",
@@ -531,16 +664,17 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val kindLabel = if (isWardrobe) "Szafa" else "Kuchnia"
         val layout = layoutCode(walls.size)
         val dec = decors[decorIdx]
-        val infoLine = "W: ${heightsCm[heightIdx]} cm · Gł: ${depthsCm[depthIdx]} cm · ${dec.label} (${dec.code}) · ${ledLabels[ledIdx]}"
+        val manualNote = if (manualWallsMm.isNotEmpty()) " · * z miarki" else ""
+        val infoLine = "W: ${heightLabel()} · Gł: ${depthsCm[depthIdx]} cm · ${dec.label} (${dec.code}) · ${ledLabels[ledIdx]}$manualNote"
 
         runOnUiThread {
             if (walls.isEmpty()) {
                 txtStatus.text = if (pts.size == 1) "Punkt P1 zapisany — wyceluj w P2 i kliknij + Punkt"
-                else "Kaszmir AR v2.1 · Wyceluj w róg przy podłodze i kliknij + Punkt"
+                else "Kaszmir AR v2.2 · Wyceluj w róg przy podłodze i kliknij + Punkt"
                 txtMeasure.text = "0 mm · Punkty: ${pts.size} · $kindLabel ($layout)"
                 txtPrice.text = infoLine
             } else {
-                val wallsText = walls.mapIndexed { i, w -> "${('A' + i)}:${w}" }.joinToString(" + ")
+                val wallsText = walls.mapIndexed { i, w -> "${('A' + i)}:${w}${if (manualWallsMm.containsKey(i)) "*" else ""}" }.joinToString(" + ")
                 val angText = if (angles.isNotEmpty()) " · Kąt: ${angles.joinToString("/")}\u00B0" else ""
                 val drc = calcDrcSummary(walls)
                 val price = calcPriceRange(netMm)
@@ -549,6 +683,111 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 txtPrice.text = "$price · $infoLine"
             }
         }
+    }
+
+
+    // 2.2 / nr 3: ręczna korekta ściany z miarki
+    private fun showWallCorrectionDialog() {
+        val pts = lastPointsSnapshot
+        val (walls, _, _) = computeMetrics(pts)
+        if (walls.isEmpty()) {
+            Toast.makeText(this, "Najpierw postaw minimum 2 punkty, potem poprawisz ścianę z miarki", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val (rawWalls, _, _) = computeMetrics(pts, applyManual = false)
+        val labels = walls.mapIndexed { i, w ->
+            val src = if (manualWallsMm.containsKey(i)) "z miarki, AR: ${rawWalls[i]} mm" else "z AR"
+            "Ściana ${('A' + i)}: $w mm ($src)"
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Korekta z miarki — wybierz ścianę")
+            .setItems(labels) { _, which -> showWallValueDialog(which, walls[which], rawWalls[which]) }
+            .setNegativeButton("Anuluj", null)
+            .show()
+    }
+
+    private fun showWallValueDialog(wallIdx: Int, currentMm: Int, rawMm: Int) {
+        val input = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setText(currentMm.toString())
+            setSelection(text.length)
+            hint = "np. 3050"
+        }
+        val builder = AlertDialog.Builder(this)
+            .setTitle("Ściana ${('A' + wallIdx)} — wymiar z miarki (mm)")
+            .setMessage("Pomiar AR: $rawMm mm. Wpisz wymiar z miarki/lasera — netto, moduły i cena przeliczą się od razu.")
+            .setView(input)
+            .setPositiveButton("Zapisz") { _, _ ->
+                val value = input.text.toString().trim().toIntOrNull()
+                if (value == null || value !in 300..10000) {
+                    Toast.makeText(this, "Wpisz wymiar w mm, np. 3050 (zakres 300–10000)", Toast.LENGTH_LONG).show()
+                } else {
+                    manualWallsMm[wallIdx] = value
+                    updateMeasurementUi(lastPointsSnapshot)
+                    Toast.makeText(this, "Ściana ${('A' + wallIdx)}: $value mm (z miarki)", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Anuluj", null)
+        if (manualWallsMm.containsKey(wallIdx)) {
+            builder.setNeutralButton("Usuń korektę") { _, _ ->
+                manualWallsMm.remove(wallIdx)
+                updateMeasurementUi(lastPointsSnapshot)
+                Toast.makeText(this, "Ściana ${('A' + wallIdx)} wraca do pomiaru AR: $rawMm mm", Toast.LENGTH_SHORT).show()
+            }
+        }
+        builder.show()
+    }
+
+    // 2.2 / nr 6: pomiar wysokości do sufitu albo wybór z listy
+    private fun showHeightDialog() {
+        val options = mutableListOf<String>()
+        options.add("Zmierz wysokość AR (podłoga → sufit)")
+        heightsCm.forEach { options.add("$it cm (z listy)") }
+        if (measuredHeightMm != null) options.add("Usuń zmierzony wynik (${measuredHeightMm} mm)")
+        if (heightStage > 0) options.add("Anuluj pomiar wysokości")
+        AlertDialog.Builder(this)
+            .setTitle("Wysokość zabudowy — teraz: ${heightLabel()}")
+            .setItems(options.toTypedArray()) { _, which ->
+                when {
+                    which == 0 -> startHeightMeasurement()
+                    which in 1..heightsCm.size -> {
+                        heightIdx = which - 1
+                        measuredHeightMm = null
+                        heightStage = 0
+                        refreshHeightButton()
+                        syncRendererConfig()
+                        updateMeasurementUi(lastPointsSnapshot)
+                    }
+                    options[which].startsWith("Usuń zmierzony") -> {
+                        measuredHeightMm = null
+                        heightStage = 0
+                        refreshHeightButton()
+                        syncRendererConfig()
+                        updateMeasurementUi(lastPointsSnapshot)
+                        Toast.makeText(this, "Wysokość wraca do listy: ${heightsCm[heightIdx]} cm", Toast.LENGTH_SHORT).show()
+                    }
+                    else -> {
+                        heightStage = 0
+                        txtStatus.text = "Pomiar wysokości anulowany"
+                    }
+                }
+            }
+            .setNegativeButton("Anuluj", null)
+            .show()
+    }
+
+    private fun startHeightMeasurement() {
+        val pts = lastPointsSnapshot
+        if (pts.isNotEmpty()) {
+            // Punkty ścian stoją przy podłodze — ich średnie Y to poziom podłogi.
+            heightFloorY = pts.map { it[1] }.average().toFloat()
+            heightStage = 2
+            txtStatus.text = "Mierzę wysokość: wyceluj w sufit nad zabudową i kliknij + Punkt"
+        } else {
+            heightStage = 1
+            txtStatus.text = "Mierzę wysokość: najpierw wyceluj w podłogę przy ścianie i kliknij + Punkt"
+        }
+        Toast.makeText(this, "Pomiar wysokości: celuj i klikaj + Punkt", Toast.LENGTH_LONG).show()
     }
 
     private fun openFoldersDialog() {
