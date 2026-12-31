@@ -293,7 +293,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 }
                 "\nKąt narożnika: " + parts.joinToString(" / ")
             } else ""
-            val msg = "Kaszmir Meble AR v2.3\nZabudowa: ${snap.kind} (${snap.layout})\nŚciany: $wallsText (netto ${snap.netMm} mm)$angLine\nWysokość: ${snap.heightMm} mm | Głębokość: ${snap.depthMm} mm\nDekor: ${snap.decorLabel} (${snap.decorCode}) | ${snap.ledLabel}\nDRC: ${snap.drcSummary}\nOrientacyjnie: ${snap.priceRange}\n${snap.token}"
+            val msg = "Kaszmir Meble AR v2.4\nZabudowa: ${snap.kind} (${snap.layout})\nŚciany: $wallsText (netto ${snap.netMm} mm)$angLine\nWysokość: ${snap.heightMm} mm | Głębokość: ${snap.depthMm} mm\nDekor: ${snap.decorLabel} (${snap.decorCode}) | ${snap.ledLabel}\nDRC: ${snap.drcSummary}\nOrientacyjnie: ${snap.priceRange}\n${snap.token}"
             val url = "https://wa.me/48500310600?text=${URLEncoder.encode(msg, "UTF-8")}"
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         }
@@ -718,7 +718,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             val gapVals = angles.joinToString(",") { countertopGapMm(it, dMm).toString() }
             "|ang=$angVals|gap=$gapVals"
         } else ""
-        val token = "KM1|src=ar_apk_v23|typ=$kindToken|uklad=$layout|$wPart|net=$netMm|h=$hMm|d=$dMm|decor=${dec.code}|led=${ledTokens[ledIdx]}$angPart"
+        val token = "KM1|src=ar_apk_v24|typ=$kindToken|uklad=$layout|$wPart|net=$netMm|h=$hMm|d=$dMm|decor=${dec.code}|led=${ledTokens[ledIdx]}$angPart"
 
         return SavedMeasurement(
             id = "m_${System.currentTimeMillis()}",
@@ -751,7 +751,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         runOnUiThread {
             if (walls.isEmpty()) {
                 txtStatus.text = if (pts.size == 1) "Punkt P1 zapisany — wyceluj w P2 i kliknij + Punkt"
-                else "Kaszmir AR v2.3 · Wyceluj w róg przy podłodze i kliknij + Punkt"
+                else "Kaszmir AR v2.4 · Wyceluj w róg przy podłodze i kliknij + Punkt"
                 txtMeasure.text = "0 mm · Punkty: ${pts.size} · $kindLabel ($layout)"
                 txtPrice.text = infoLine
             } else {
