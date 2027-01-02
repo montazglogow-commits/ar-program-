@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Kaszmir Pomiar PRO v2 — Hilti PR 30-HVS (mm)</title>
+  <style>
+    *,*::before,*::after{box-sizing:border-box;min-width:0}
+    :root{--bg:#141413;--panel:#1d1c1a;--panel2:#262421;--ink:#f5f1eb;--muted:#b8b0a4;--line:rgba(200,169,110,.3);--gold:#c8a96e;--gold-hi:#e8cf9d;--wa:#047857}
+    html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,Arial,sans-serif;font-size:15px;line-height:1.45}
+    .wrap{max-width:1120px;margin:0 auto;padding:12px 12px 92px}
+    .top{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:12px}
+    .brand{font-size:16px;font-weight:800;color:var(--gold-hi)}
+    .sub{font-size:12px;color:var(--muted)}
+    .grid{display:grid;grid-template-columns:1fr;gap:12px}
+    @media(min-width:900px){.grid{grid-template-columns:1.05fr .95fr}}
+    .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px}
+    .card+.card{margin-top:12px}
+    .h3{margin:0 0 10px;font-size:15px;font-weight:800;color:var(--gold-hi);display:flex;justify-content:space-between;align-items:center;gap:8px}
+    .badge{font-size:11px;font-weight:800;padding:3px 9px;border-radius:999px;background:var(--panel2);color:#d5cbbd;border:1px solid var(--line)}
+    .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+    .g2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+    .g3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+    .field{display:flex;flex-direction:column;gap:4px;margin-bottom:8px}
+    label{font-size:12px;font-weight:700;color:var(--muted)}
+    input,select,textarea{width:100%;min-height:46px;padding:9px 11px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:var(--ink);font-size:16px;font-family:inherit}
+    textarea{min-height:70px;resize:vertical}
+    .num{text-align:center;font-weight:800}
+    .btn{appearance:none;min-height:46px;padding:0 14px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:var(--ink);font-size:13.5px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+    .btn.gold{background:var(--gold);color:#141413;border-color:var(--gold-hi)}
+    .btn.wa{background:var(--wa);color:#fff;border-color:#10b981}
+    .btn.danger{background:#3b1515;color:#fecaca;border-color:#ef4444}
+    .file-btn{position:relative;overflow:hidden}
+    .file-btn input{position:absolute;inset:0;opacity:0;cursor:pointer}
+    .kpi{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-top:8px}
+    @media(min-width:520px){.kpi{grid-template-columns:repeat(4,1fr)}}
+    .kpi-box{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+    .kpi-box span{display:block;font-size:11px;color:var(--muted)}
+    .kpi-box strong{font-size:15px;color:var(--gold-hi)}
+    .drc{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+    .alert{padding:8px 10px;border-radius:9px;font-size:12.5px;font-weight:600;border:1px solid transparent}
+    .alert.ok{background:rgba(22,101,52,.25);border-color:#22c55e;color:#dcfce7}
+    .alert.warn{background:rgba(146,64,14,.28);border-color:#f59e0b;color:#fef3c7}
+    .alert.bad{background:rgba(153,27,27,.3);border-color:#ef4444;color:#fee2e2}
+    canvas{display:block;width:100%;height:auto;aspect-ratio:4/3;background:#111110;border-radius:10px;border:1px solid var(--line)}
+    .draw-canvas{touch-action:none;cursor:crosshair;margin-top:8px}
+    .list{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+    .item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:10px;background:var(--panel2);border:1px solid var(--line);font-size:13px}
+    .dock{position:fixed;left:0;right:0;bottom:0;z-index:20;background:rgba(20,20,19,.96);border-top:1px solid var(--line);padding:8px 10px max(8px,env(safe-area-inset-bottom));display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+    .dock .btn{min-height:44px;padding:0 6px;font-size:12px}
+    .status{font-size:12px;color:var(--gold-hi);margin-top:6px;min-height:18px}
+    @media print{
+      html,body{background:#fff;color:#111;font-size:12px}
+      .dock,.no-print{display:none!important}
+      .wrap{padding:0;max-width:none}
+      .top,.card,.kpi-box,.item{background:#fff!important;color:#111!important;border-color:#bbb!important}
+      .brand,.h3,.kpi-box strong{color:#111!important}
+      .grid{display:block}
+      .card{page-break-inside:avoid;margin-bottom:10px}
+    }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <div class="brand">KASZMIR MEBLE — POMIAR PRO v2 (mm)</div>
+      <div class="sub">Hilti PR 30-HVS · Pomiar 3-pkt · DRC · Szkic palcem na zdjęciu · IndexedDB · KM_BRIDGE v3.3</div>
+    </div>
+    <div class="row no-print">
+      <button type="button" id="btnNew" class="btn">+ Nowy</button>
+      <button type="button" id="btnSave" class="btn gold">Zapisz folder</button>
+      <button type="button" id="btnPrint" class="btn">Karta PDF A4</button>
+    </div>
+  </header>
+
+  <div class="grid">
+    <div>
+      <section class="card">
+        <div class="h3"><span>1. Klient i zlecenie</span><span class="badge" id="bdgStatus">Pomiar 200 zł</span></div>
+        <div class="g2">
+          <div class="field"><label for="cName">Klient / Adres</label><input id="cName" placeholder="np. Kowalski, ul. Parkowa"></div>
+          <div class="field"><label for="cCity">Miasto</label><select id="cCity"><option>Lubin</option><option>Głogów</option><option>Legnica</option><option>Polkowice</option><option>Ścinawa</option><option>Chocianów</option><option>Nowa Sól</option><option>Zielona Góra</option><option>Wrocław</option></select></div>
+          <div class="field"><label for="cKind">Typ zabudowy</label><select id="cKind"><option value="kuchnia">Kuchnia na wymiar</option><option value="szafa">Szafa monolit pod sufit</option></select></div>
+          <div class="field"><label for="cFee">Pomiar Hilti (200 zł)</label><select id="cFee"><option value="oplacono">Opłacono (do odliczenia)</option><option value="do_pobrania">Do pobrania</option><option value="odliczono">Odliczono od umowy</option></select></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="h3"><span>2. Pomiar 3-punktowy Hilti (mm)</span><span class="badge">Min / Δ / Blenda</span></div>
+        <div class="g3">
+          <div class="field"><label for="w1">Szer. Dół</label><input id="w1" class="num" type="number" inputmode="numeric" value="3000"></div>
+          <div class="field"><label for="w2">Szer. Środek</label><input id="w2" class="num" type="number" inputmode="numeric" value="2994"></div>
+          <div class="field"><label for="w3">Szer. Góra</label><input id="w3" class="num" type="number" inputmode="numeric" value="2990"></div>
+        </div>
+        <div class="g3">
+          <div class="field"><label for="h1">Wys. Lewa</label><input id="h1" class="num" type="number" inputmode="numeric" value="2600"></div>
+          <div class="field"><label for="h2">Wys. Środek</label><input id="h2" class="num" type="number" inputmode="numeric" value="2596"></div>
+          <div class="field"><label for="h3">Wys. Prawa</label><input id="h3" class="num" type="number" inputmode="numeric" value="2592"></div>
+        </div>
+        <div class="g3">
+          <div class="field"><label for="dep">Głębokość</label><input id="dep" class="num" type="number" inputmode="numeric" value="600"></div>
+          <div class="field"><label for="ang">Kąt (°)</label><input id="ang" class="num" type="number" step="0.5" value="90"></div>
+          <div class="field"><label for="decor">Dekor</label><select id="decor"><option value="5981 BS">Kaszmir 5981 BS</option><option value="K003 FP">Dąb Craft K003 FP</option><option value="K105 PW">Dąb Surowy K105 PW</option><option value="8685 BS">Biały Mat 8685 BS</option><option value="U164 PE">Szałwia / Antracyt</option></select></div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-box"><span>Prześwit min. W</span><strong id="kMinW">2990 mm</strong></div>
+          <div class="kpi-box"><span>Odchyłka ΔW / ΔH</span><strong id="kDelta">10 / 8 mm</strong></div>
+          <div class="kpi-box"><span>Sugerowana blenda</span><strong id="kBlend">25 mm</strong></div>
+          <div class="kpi-box"><span>Podział / Moduły</span><strong id="kMods">5 mod.</strong></div>
+        </div>
+        <div id="drcBox" class="drc"></div>
+      </section>
+
+      <section class="card">
+        <div class="h3"><span>3. Przyłącza na ścianie (mm)</span><span class="badge" id="uCnt">0 pkt</span></div>
+        <div class="g3 no-print">
+          <div class="field"><label for="uType">Element</label><select id="uType"><option>Woda / Odpływ</option><option>Siła 400V</option><option>Gniazdko 230V</option><option>Gaz</option><option>Wentylacja</option><option>Okno / Parapet</option><option>Grzejnik</option></select></div>
+          <div class="field"><label for="uX">Od lewej (mm)</label><input id="uX" class="num" type="number" value="1200"></div>
+          <div class="field"><label for="uY">Wysokość (mm)</label><input id="uY" class="num" type="number" value="550"></div>
+        </div>
+        <button type="button" id="btnAddU" class="btn gold no-print">Dodaj punkt</button>
+        <div id="uList" class="list"></div>
+      </section>
+    </div>
+
+    <div>
+      <section class="card">
+        <div class="h3"><span>4. Szkic elewacji 2D</span><span class="badge">PUR + GTV Axis Pro</span></div>
+        <canvas id="sketch" width="960" height="720"></canvas>
+        <div class="field" style="margin-top:8px"><label for="cNote">Notatki warsztatowe</label><textarea id="cNote" placeholder="np. GTV Axis Pro (84/116/167/199 mm), zmywarka 600 mm, blenda przy lewej ścianie..."></textarea></div>
+      </section>
+
+      <section class="card">
+        <div class="h3"><span>5. Zdjęcie ściany + rysowanie palcem</span><span class="badge">Adnotacje</span></div>
+        <div class="row no-print">
+          <label class="btn gold file-btn"><span>Zrób / wgraj zdjęcie</span><input id="photoInp" type="file" accept="image/*" capture="environment"></label>
+          <button type="button" id="btnClearDraw" class="btn">Wyczyść linie</button>
+        </div>
+        <canvas id="photoCanvas" class="draw-canvas" width="960" height="720"></canvas>
+      </section>
+
+      <section class="card no-print">
+        <div class="h3"><span>6. Mostek KM_BRIDGE v3.3 + Eksport</span><span class="badge">Rozrys / Daro</span></div>
+        <textarea id="tokenOut" readonly></textarea>
+        <div class="row" style="margin-top:8px">
+          <button type="button" id="btnCopy" class="btn gold">Kopiuj KM1 + #proj=</button>
+          <button type="button" id="btnCsv" class="btn">CSV (UTF-8 BOM)</button>
+          <button type="button" id="btnWa" class="btn wa">WhatsApp</button>
+        </div>
+        <div id="statusMsg" class="status"></div>
+      </section>
+
+      <section class="card no-print">
+        <div class="h3"><span>7. Foldery (IndexedDB + Backup JSON)</span><span class="badge" id="fCnt">0</span></div>
+        <div class="row">
+          <button type="button" id="btnExpJson" class="btn">Eksport .json</button>
+          <label class="btn file-btn"><span>Import .json</span><input id="impJson" type="file" accept="application/json,.json"></label>
+        </div>
+        <div id="fList" class="list"></div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<nav class="dock no-print">
+  <button type="button" class="btn gold" id="dockSave">Zapisz</button>
+  <button type="button" class="btn" id="dockCopy">KM1/#proj</button>
+  <button type="button" class="btn" id="dockCsv">CSV</button>
+  <button type="button" class="btn" id="dockPrint">PDF A4</button>
+</nav>
+
+<script>
+(function (win, doc) {
+  "use strict";
+  const DB_NAME = "kaszmir_pomiar_pro_v2";
+  const STORE = "projects";
+  const LS_KEY = "kaszmir_pomiar_pro_v2_ls";
+  const $ = (id) => doc.getElementById(id);
+
+  let state = fresh();
+  let saved = [];
+  let drawing = false;
+
+  const sketch = $("sketch"), sctx = sketch.getContext("2d");
+  const pCanvas = $("photoCanvas"), pctx = pCanvas.getContext("2d");
+
+  function fresh() {
+    return { id: "km_" + Date.now(), updatedAt: new Date().toISOString(), name: "", city: "Lubin", kind: "kuchnia", fee: "oplacono", w1: 3000, w2: 2994, w3: 2990, h1: 2600, h2: 2596, h3: 2592, dep: 600, ang: 90, decor: "5981 BS", note: "", utils: [], photoData: "" };
+  }
+  function say(m) { $("statusMsg").textContent = m; setTimeout(() => { if ($("statusMsg").textContent === m) $("statusMsg").textContent = ""; }, 3500); }
+
+  function openDb() {
+    return new Promise((res, rej) => {
+      if (!win.indexedDB) { rej(); return; }
+      const r = win.indexedDB.open(DB_NAME, 1);
+      r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains(STORE)) r.result.createObjectStore(STORE, { keyPath: "id" }); };
+      r.onsuccess = () => res(r.result); r.onerror = () => rej();
+    });
+  }
+  async function dbAll() {
+    try {
+      const db = await openDb();
+      return await new Promise((res, rej) => { const q = db.transaction(STORE, "readonly").objectStore(STORE).getAll(); q.onsuccess = () => res((q.result || []).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))); q.onerror = rej; });
+    } catch (_) { try { return JSON.parse(win.localStorage.getItem(LS_KEY) || "[]"); } catch (__) { return []; } }
+  }
+  async function dbPut(item) {
+    try { const db = await openDb(); await new Promise((res, rej) => { const tx = db.transaction(STORE, "readwrite"); tx.objectStore(STORE).put(item); tx.oncomplete = res; tx.onerror = rej; }); }
+    catch (_) { const all = await dbAll(); const i = all.findIndex((x) => x.id === item.id); if (i >= 0) all[i] = item; else all.unshift(item); try { win.localStorage.setItem(LS_KEY, JSON.stringify(all)); } catch (__) {} }
+  }
+  async function dbDel(id) {
+    try { const db = await openDb(); await new Promise((res, rej) => { const tx = db.transaction(STORE, "readwrite"); tx.objectStore(STORE).delete(id); tx.oncomplete = res; tx.onerror = rej; }); }
+    catch (_) { const all = (await dbAll()).filter((x) => x.id !== id); try { win.localStorage.setItem(LS_KEY, JSON.stringify(all)); } catch (__) {} }
+  }
+
+  function analyze() {
+    const ws = [state.w1, state.w2, state.w3].map((v) => Math.max(400, Number(v) || 0));
+    const hs = [state.h1, state.h2, state.h3].map((v) => Math.max(1000, Number(v) || 0));
+    const minW = Math.min(...ws), dW = Math.max(...ws) - minW, minH = Math.min(...hs), dH = Math.max(...hs) - minH;
+    const blenda = Math.max(20, Math.ceil((dW + 15) / 5) * 5);
+    const netW = Math.max(400, minW - blenda * 2);
+    const doors = state.kind === "szafa" ? Math.max(2, Math.ceil(netW / 650)) : Math.max(2, Math.round(netW / 600));
+    const leaf = Math.round(netW / doors);
+    const alerts = [
+      minH > 2800 ? { cls: "bad", txt: `Wysokość ${minH} mm > 2800 mm — wymagany pawlacz.` } : { cls: "ok", txt: `Monolit ${minH} mm mieści się w płycie 2800 mm.` },
+      state.kind === "szafa" ? { cls: leaf <= 650 ? "ok" : "bad", txt: `Szafa: ${doors} skrz. × ${leaf} mm (limit ≤ 650 mm).` } : { cls: "ok", txt: `Kuchnia: ~${doors} mod. (~${leaf} mm), GTV Axis Pro.` }
+    ];
+    if (dW > 15 || dH > 15) alerts.push({ cls: "warn", txt: `Odchyłka ścian ΔW=${dW} / ΔH=${dH} mm — blenda ${blenda} mm.` });
+    if (Math.abs((Number(state.ang) || 90) - 90) > 1.5) alerts.push({ cls: "warn", txt: `Kąt ${state.ang}° odbiega od 90° — korekta blatu 38 mm.` });
+    return { minW, dW, minH, dH, blenda, doors, leaf, alerts };
+  }
+
+  function buildBridge() {
+    const a = analyze();
+    const p = { v: 33, src: "pomiar-pro", typ: state.kind, city: state.city, w: a.minW, h: a.minH, d: Number(state.dep) || 600, dW: a.dW, dH: a.dH, blenda: a.blenda, ang: Number(state.ang) || 90, doors: a.doors, decor: state.decor, utils: state.utils };
+    const b64 = win.btoa(unescape(encodeURIComponent(JSON.stringify(p)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+    return `KM1|src=pro|typ=${state.kind}|w=${a.minW}|h=${a.minH}|d=${state.dep}|dW=${a.dW}|dH=${a.dH}|blenda=${a.blenda}|decor=${state.decor.replace(/\s+/g, "_")}|miasto=${state.city}\n#proj=${b64}`;
+  }
+
+  function drawSketch(a) {
+    const W = sketch.width, H = sketch.height;
+    sctx.fillStyle = "#141413"; sctx.fillRect(0, 0, W, H);
+    const sc = Math.min((W - 220) / a.minW, (H - 190) / a.minH);
+    const rw = Math.round(a.minW * sc), rh = Math.round(a.minH * sc), ox = Math.round((W - rw) / 2), oy = Math.round((H - rh) / 2) + 8;
+    sctx.fillStyle = state.decor === "8685 BS" ? "#eceae4" : (state.decor === "K003 FP" ? "#b88752" : "#d5cbbd");
+    sctx.fillRect(ox, oy, rw, rh); sctx.strokeStyle = "#c8a96e"; sctx.lineWidth = 3; sctx.strokeRect(ox, oy, rw, rh);
+    sctx.strokeStyle = "rgba(20,20,19,.5)"; sctx.lineWidth = 2;
+    for (let i = 1; i < a.doors; i++) { const cx = ox + (rw / a.doors) * i; sctx.beginPath(); sctx.moveTo(cx, oy); sctx.lineTo(cx, oy + rh); sctx.stroke(); }
+    state.utils.forEach((u) => {
+      const ux = ox + Math.max(0, Math.min(1, u.x / a.minW)) * rw, uy = oy + rh - Math.max(0, Math.min(1, u.y / a.minH)) * rh;
+      sctx.beginPath(); sctx.arc(ux, uy, 9, 0, Math.PI * 2); sctx.fillStyle = "#dc2626"; sctx.fill();
+      sctx.fillStyle = "#fff"; sctx.font = "bold 13px sans-serif"; sctx.textAlign = "center"; sctx.fillText(`${u.type.slice(0, 9)} (${u.x}/${u.y})`, ux, uy - 14);
+    });
+    sctx.fillStyle = "#e8cf9d"; sctx.font = "bold 18px sans-serif"; sctx.textAlign = "center";
+    sctx.fillText(`W min: ${a.minW} mm (Δ${a.dW}) · H min: ${a.minH} mm (Δ${a.dH})`, W / 2, oy - 24);
+  }
+
+  function clearPhotoCanvas() {
+    pctx.fillStyle = "#111110"; pctx.fillRect(0, 0, pCanvas.width, pCanvas.height);
+    pctx.fillStyle = "#b8b0a4"; pctx.font = "600 18px sans-serif"; pctx.textAlign = "center";
+    pctx.fillText("Wgraj zdjęcie ściany, a następnie rysuj wymiary palcem", pCanvas.width / 2, pCanvas.height / 2);
+  }
+
+  function render() {
+    const a = analyze();
+    $("kMinW").textContent = `${a.minW} mm`; $("kDelta").textContent = `${a.dW} / ${a.dH} mm`;
+    $("kBlend").textContent = `${a.blenda} mm`; $("kMods").textContent = `${a.doors} × ${a.leaf} mm`;
+    $("drcBox").innerHTML = a.alerts.map((x) => `<div class="alert ${x.cls}">${x.txt}</div>`).join("");
+    $("tokenOut").value = buildBridge();
+    $("uCnt").textContent = `${state.utils.length} pkt`;
+    $("uList").innerHTML = state.utils.map((u, i) => `<div class="item"><span>${u.type}: ${u.x}/${u.y} mm</span><button type="button" class="btn danger no-print" data-du="${i}" style="min-height:34px;padding:0 10px">×</button></div>`).join("");
+    $("uList").querySelectorAll("[data-du]").forEach((b) => b.addEventListener("click", () => { state.utils.splice(Number(b.dataset.du), 1); render(); }));
+    drawSketch(a);
+  }
+
+  function pull() {
+    state.name = $("cName").value.trim(); state.city = $("cCity").value; state.kind = $("cKind").value; state.fee = $("cFee").value;
+    state.w1 = Number($("w1").value) || 0; state.w2 = Number($("w2").value) || 0; state.w3 = Number($("w3").value) || 0;
+    state.h1 = Number($("h1").value) || 0; state.h2 = Number($("h2").value) || 0; state.h3 = Number($("h3").value) || 0;
+    state.dep = Number($("dep").value) || 600; state.ang = Number($("ang").value) || 90; state.decor = $("decor").value; state.note = $("cNote").value;
+    render();
+  }
+
+  function sync() {
+    $("cName").value = state.name; $("cCity").value = state.city; $("cKind").value = state.kind; $("cFee").value = state.fee;
+    $("w1").value = state.w1; $("w2").value = state.w2; $("w3").value = state.w3; $("h1").value = state.h1; $("h2").value = state.h2; $("h3").value = state.h3;
+    $("dep").value = state.dep; $("ang").value = state.ang; $("decor").value = state.decor; $("cNote").value = state.note;
+    if (state.photoData) { const img = new Image(); img.onload = () => pctx.drawImage(img, 0, 0, pCanvas.width, pCanvas.height); img.src = state.photoData; } else clearPhotoCanvas();
+    render();
+  }
+
+  async function refreshFolders() {
+    saved = await dbAll(); $("fCnt").textContent = String(saved.length);
+    $("fList").innerHTML = saved.map((p) => `<div class="item"><div><strong>${p.name || "Projekt"}</strong><div class="sub">${p.city} · ${p.kind}</div></div><div class="row"><button type="button" class="btn" data-lf="${p.id}" style="min-height:36px">Otwórz</button><button type="button" class="btn danger" data-df="${p.id}" style="min-height:36px">×</button></div></div>`).join("");
+    $("fList").querySelectorAll("[data-lf]").forEach((b) => b.addEventListener("click", () => { const f = saved.find((x) => x.id === b.dataset.lf); if (f) { state = JSON.parse(JSON.stringify(f)); sync(); say("Wczytano."); } }));
+    $("fList").querySelectorAll("[data-df]").forEach((b) => b.addEventListener("click", async () => { await dbDel(b.dataset.df); await refreshFolders(); }));
+  }
+
+  function pt(ev) { const r = pCanvas.getBoundingClientRect(); return { x: (ev.clientX - r.left) * (pCanvas.width / r.width), y: (ev.clientY - r.top) * (pCanvas.height / r.height) }; }
+  pCanvas.addEventListener("pointerdown", (ev) => { drawing = true; const p = pt(ev); pctx.strokeStyle = "#facc15"; pctx.lineWidth = 5; pctx.lineCap = "round"; pctx.beginPath(); pctx.moveTo(p.x, p.y); });
+  pCanvas.addEventListener("pointermove", (ev) => { if (!drawing) return; const p = pt(ev); pctx.lineTo(p.x, p.y); pctx.stroke(); });
+  win.addEventListener("pointerup", () => { if (drawing) { drawing = false; state.photoData = pCanvas.toDataURL("image/jpeg", 0.72); } });
+
+  $("photoInp").addEventListener("change", (e) => {
+    const f = e.target.files && e.target.files[0]; if (!f) return;
+    const url = URL.createObjectURL(f), img = new Image();
+    img.onload = () => {
+      const sc = Math.max(pCanvas.width / img.width, pCanvas.height / img.height);
+      const dw = img.width * sc, dh = img.height * sc;
+      pctx.drawImage(img, (pCanvas.width - dw) / 2, (pCanvas.height - dh) / 2, dw, dh);
+      state.photoData = pCanvas.toDataURL("image/jpeg", 0.72);
+      URL.revokeObjectURL(url);
+      say("Zdjęcie gotowe do szkicowania palcem.");
+    };
+    img.src = url;
+  });
+  $("btnClearDraw").addEventListener("click", () => { state.photoData = ""; clearPhotoCanvas(); });
+
+  ["cName","cCity","cKind","cFee","w1","w2","w3","h1","h2","h3","dep","ang","decor","cNote"].forEach((id) => { $(id).addEventListener("input", pull); $(id).addEventListener("change", pull); });
+  $("btnAddU").addEventListener("click", () => { state.utils.push({ type: $("uType").value, x: Number($("uX").value) || 0, y: Number($("uY").value) || 0 }); render(); });
+  $("btnNew").addEventListener("click", () => { state = fresh(); sync(); });
+  async function saveNow() { pull(); if (!state.name) state.name = `${state.city} — ${state.kind}`; state.updatedAt = new Date().toISOString(); await dbPut(state); await refreshFolders(); say("Zapisano w IndexedDB."); }
+  $("btnSave").addEventListener("click", saveNow); $("dockSave").addEventListener("click", saveNow);
+  function copyNow() { const t = $("tokenOut").value; if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(() => say("Skopiowano KM1 + #proj=")); }
+  $("btnCopy").addEventListener("click", copyNow); $("dockCopy").addEventListener("click", copyNow);
+  function csvNow() {
+    const a = analyze();
+    const csv = "\uFEFFklient;miasto;typ;minW;dW;minH;dH;blenda;dekor\n" + [state.name || "Klient", state.city, state.kind, a.minW, a.dW, a.minH, a.dH, a.blenda, state.decor].join(";") + "\n";
+    const u = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" })), el = doc.createElement("a");
+    el.href = u; el.download = "kaszmir-pomiar-pro.csv"; el.click(); setTimeout(() => URL.revokeObjectURL(u), 1000);
+  }
+  $("btnCsv").addEventListener("click", csvNow); $("dockCsv").addEventListener("click", csvNow);
+  $("btnPrint").addEventListener("click", () => win.print()); $("dockPrint").addEventListener("click", () => win.print());
+  $("btnWa").addEventListener("click", () => { win.open("https://wa.me/48500310600?text=" + encodeURIComponent(buildBridge()), "_blank", "noopener,noreferrer"); });
+  $("btnExpJson").addEventListener("click", async () => {
+    const all = await dbAll(), u = URL.createObjectURL(new Blob([JSON.stringify(all, null, 2)], { type: "application/json" })), a = doc.createElement("a");
+    a.href = u; a.download = "kaszmir-pro-backup.json"; a.click(); setTimeout(() => URL.revokeObjectURL(u), 1000);
+  });
+  $("impJson").addEventListener("change", (e) => {
+    const f = e.target.files && e.target.files[0]; if (!f) return;
+    const r = new FileReader(); r.onload = async () => { try { const arr = JSON.parse(String(r.result || "[]")); for (const it of arr) if (it && it.id) await dbPut(it); await refreshFolders(); say("Zaimportowano."); } catch (_) { say("Błąd JSON."); } };
+    r.readAsText(f);
+  });
+
+  sync(); refreshFolders();
+})(window, document);
+</script>
+</body>
+</html>
