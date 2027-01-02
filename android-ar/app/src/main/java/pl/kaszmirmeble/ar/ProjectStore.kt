@@ -168,7 +168,7 @@ class ProjectStore(context: Context) {
                     if (bytes.size > MAX_PHOTO_BYTES) {
                         item
                     } else {
-                        val dest = File(photoDir, "${item.id}.jpg")
+                        val dest = File(photoDir, safePhotoFileName(item.id))
                         dest.writeBytes(bytes)
                         item.copy(photoPath = dest.absolutePath)
                     }
@@ -192,6 +192,12 @@ class ProjectStore(context: Context) {
         )
     }
 
+    /** Id z kopii zapasowej może zawierać "../" — nazwa pliku zdjęcia jest zawsze bezpieczna. */
+    private fun safePhotoFileName(id: String): String {
+        val clean = id.replace(Regex("[^A-Za-z0-9_-]"), "_").take(80).trim('_')
+        return (clean.ifEmpty { "folder_${id.hashCode().toUInt()}" }) + ".jpg"
+    }
+
     private fun deletePhotoFile(path: String) {
         if (path.isBlank()) return
         try {
@@ -199,6 +205,29 @@ class ProjectStore(context: Context) {
             val base = appContext.filesDir.canonicalFile
             if (f.path.startsWith(base.path + File.separator)) f.delete()
         } catch (_: Exception) { }
+    }
+
+    // ------------------------------------------------- autosave szkicu (2.7)
+
+    /** Szkic bieżącego pomiaru — chroni przed utratą przy zabiciu procesu/zmianie motywu. */
+    fun saveDraft(item: SavedMeasurement, persisted: Boolean) {
+        prefs.edit()
+            .putString("draft", JsonMini.stringify(ProjectCodec.itemToMap(item)))
+            .putBoolean("draft_persisted", persisted)
+            .commit()
+    }
+
+    fun draftPersisted(): Boolean = prefs.getBoolean("draft_persisted", false)
+
+    fun loadDraft(): SavedMeasurement? {
+        val raw = prefs.getString("draft", null) ?: return null
+        val parsed = try { JsonMini.parse(raw) } catch (_: Exception) { null }
+        @Suppress("UNCHECKED_CAST")
+        return (parsed as? Map<*, *>)?.let { ProjectCodec.itemFromMap(it as Map<String, Any?>) }
+    }
+
+    fun clearDraft() {
+        prefs.edit().remove("draft").remove("draft_persisted").commit()
     }
 
     private fun persist(list: List<SavedMeasurement>): Boolean {

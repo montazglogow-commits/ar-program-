@@ -25,6 +25,7 @@ object PdfReportGenerator {
     fun generateA4(context: Context, m: SavedMeasurement): Result<String> {
         val doc = PdfDocument()
         var pendingUri: android.net.Uri? = null
+        var photoBmp: android.graphics.Bitmap? = null
         return try {
             val margin = 36f
             val maxW = 595 - 72
@@ -67,22 +68,40 @@ object PdfReportGenerator {
                 header()
             }
 
+            // Paginacja tekstu: długie pola (nazwa, DRC, KM1) nie wypadają poza stronę.
+            fun wrapped(text: String, paint: TextPaint, yIn: Float): Float {
+                var yy = yIn
+                val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, maxW)
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                    .setLineSpacing(2f, 1.15f).setIncludePad(false).build()
+                var line = 0
+                while (line < layout.lineCount) {
+                    val lineH = layout.getLineBottom(line) - layout.getLineTop(line)
+                    if (yy + lineH > 790f) { newPage(); yy = 118f }
+                    c.save()
+                    c.clipRect(margin, yy, margin + maxW.toFloat(), yy + lineH + 4f)
+                    c.translate(margin, yy - layout.getLineTop(line))
+                    layout.draw(c)
+                    c.restore()
+                    yy += lineH
+                    line++
+                }
+                return yy
+            }
+
             header()
             var y = 118f
-            y = drawWrapped(c, "Projekt: ${m.name} (${m.date})", headPaint, margin, y, maxW) + 8f
+            y = wrapped("Projekt: ${m.name} (${m.date})", headPaint, y) + 8f
             val ceilingNote = m.ceilingMm?.let { " · Sufit: $it mm (zabudowa z luzem montażowym)" } ?: ""
-            y = drawWrapped(
-                c,
-                "Zabudowa: ${m.kind} · Układ: ${m.layout} · Wysokość zabudowy: ${m.heightMm} mm$ceilingNote · Głębokość: ${m.depthMm} mm",
-                bodyPaint, margin, y, maxW
-            ) + 6f
+            y = wrapped("Zabudowa: ${m.kind} · Układ: ${m.layout} · Wysokość zabudowy: ${m.heightMm} mm$ceilingNote · Głębokość: ${m.depthMm} mm",
+                bodyPaint, y) + 6f
 
             val wallsStr = m.wallsMm.mapIndexed { idx, w ->
                 "Ściana ${('A' + idx)}: $w mm" + if (m.manualWallsMm.containsKey(idx)) " (z miarki)" else ""
             }.joinToString(" | ")
-            y = drawWrapped(c, "Wymiary ścian: $wallsStr", bodyPaint, margin, y, maxW) + 6f
-            val netMeters = String.format(java.util.Locale.US, "%.2f", m.netMm / 1000.0)
-            y = drawWrapped(c, "Długość netto zabudowy (po odjęciu zakładki narożnika): ${m.netMm} mm ($netMeters mb)", bodyPaint, margin, y, maxW) + 6f
+            y = wrapped("Wymiary ścian: $wallsStr", bodyPaint, y) + 6f
+            val netMeters = String.format(java.util.Locale("pl", "PL"), "%.2f", m.netMm / 1000.0)
+            y = wrapped("Długość netto zabudowy (po odjęciu zakładki narożnika): ${m.netMm} mm ($netMeters mb)", bodyPaint, y) + 6f
 
             if (m.anglesDeg.isNotEmpty()) {
                 val angStr = m.anglesDeg.mapIndexedNotNull { i, deg ->
@@ -96,35 +115,40 @@ object PdfReportGenerator {
                         "Narożnik ${i + 1}: ${String.format(java.util.Locale("pl", "PL"), "%.1f", deg)}°, $devText"
                     }
                 }.joinToString(" | ")
-                y = drawWrapped(c, "Kąty narożników: $angStr", bodyPaint, margin, y, maxW) + 6f
+                y = wrapped("Kąty narożników: $angStr", bodyPaint, y) + 6f
             }
             if (m.curvatures.isNotEmpty()) {
                 val curvStr = m.curvatures.joinToString(" | ") { cv ->
                     "Ściana ${('A' + cv.wallIndex)}: odchyłka ${cv.deviationMm} mm na ${cv.alongMm} mm (${cv.percent}% długości)"
                 }
-                y = drawWrapped(c, "Krzywizna ścian (punkty pośrednie): $curvStr", bodyPaint, margin, y, maxW) + 6f
+                y = wrapped("Krzywizna ścian (punkty pośrednie): $curvStr", bodyPaint, y) + 6f
             }
             if (m.controlSummary.isNotBlank()) {
-                y = drawWrapped(c, "Pomiar kontrolny: ${m.controlSummary}", bodyPaint, margin, y, maxW) + 6f
+                y = wrapped("Pomiar kontrolny: ${m.controlSummary}", bodyPaint, y) + 6f
             }
-            y = drawWrapped(c, "Dekor: ${m.decorLabel} (${m.decorCode}) · Oświetlenie: ${m.ledLabel}", bodyPaint, margin, y, maxW) + 6f
-            y = drawWrapped(c, "Logika stolarska DRC: ${m.drcSummary}", bodyPaint, margin, y, maxW) + 6f
-            y = drawWrapped(c, "Orientacyjny koszt (zgodny z kaszmir-meble.pl): ${m.priceRange}", headPaint, margin, y, maxW) + 14f
+            y = wrapped("Dekor: ${m.decorLabel} (${m.decorCode}) · Oświetlenie: ${m.ledLabel}", bodyPaint, y) + 6f
+            y = wrapped("Logika stolarska DRC: ${m.drcSummary}", bodyPaint, y) + 6f
+            y = wrapped("Orientacyjny koszt (zgodny z kaszmir-meble.pl): ${m.priceRange}", headPaint, y) + 14f
             c.drawLine(margin, y, 595f - margin, y, goldLine)
             y += 14f
-            y = drawWrapped(c, "Kod techniczny KM1| (do WhatsApp / Rozrys PRO):", headPaint, margin, y, maxW) + 6f
-            y = drawWrapped(c, m.token, monoPaint, margin, y, maxW) + 18f
+            y = wrapped("Kod techniczny KM1| (do WhatsApp / Rozrys PRO):", headPaint, y) + 6f
+            y = wrapped(m.token, monoPaint, y) + 18f
 
             // 2.5 / nr 10: rzut z góry z surowych punktów.
             if (m.rawPointsMm.size >= 2) {
                 if (y + 270f > 735f) { newPage(); y = 118f }
-                y = drawWrapped(c, "Rzut z góry (punkty pomiaru, wymiary ścian w mm):", headPaint, margin, y, maxW) + 8f
+                y = wrapped("Rzut z góry (punkty pomiaru, wymiary ścian w mm):", headPaint, y) + 8f
                 y = drawTopView(c, m, margin, y, maxW.toFloat(), 235f) + 14f
             }
 
             // 2.5 / nr 10: zdjęcie z pomiaru, jeśli zostało zrobione przyciskiem Zrzut.
-            val photo = if (m.photoPath.isNotBlank()) File(m.photoPath) else null
-            if (photo != null && photo.isFile) {
+            val photoCandidate = if (m.photoPath.isNotBlank()) File(m.photoPath) else null
+            val photo = photoCandidate?.takeIf {
+                try {
+                    it.isFile && it.canonicalPath.startsWith(context.filesDir.canonicalPath + File.separator)
+                } catch (_: Exception) { false }
+            }
+            if (photo != null) {
                 val bmp = try {
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeFile(photo.absolutePath, bounds)
@@ -136,31 +160,32 @@ object PdfReportGenerator {
                     )
                 } catch (_: Throwable) { null }
                 if (bmp != null) {
-                  try {
+                  photoBmp = bmp // recykling dopiero po writeTo (serializacja PDF)
+                  run {
                     if (y + 320f > 735f) { newPage(); y = 118f }
-                    y = drawWrapped(c, "Zdjęcie z pomiaru AR:", headPaint, margin, y, maxW) + 8f
+                    y = wrapped("Zdjęcie z pomiaru AR:", headPaint, y) + 8f
                     val maxH = min(430f, 735f - y)
                     val scale = min(maxW.toFloat() / bmp.width, maxH / bmp.height)
                     val dw = bmp.width * scale
                     val dh = bmp.height * scale
                     c.drawBitmap(bmp, null, RectF(margin, y, margin + dw, y + dh), Paint(Paint.FILTER_BITMAP_FLAG))
                     y += dh + 14f
-                  } finally {
-                    bmp.recycle()
                   }
                 }
             }
 
             if (y > 700f) { newPage(); y = 118f }
-            drawWrapped(
-                c,
-                "Uwaga: Pomiar z aplikacji Kaszmir AR ma charakter orientacyjny (±15–20 mm). Finalny projekt i cięcie płyt 18 mm (obrzeże PUR, okucia GTV Axis Pro / Silento Pro lub opcja Blum) realizujemy po pomiarze laserowym Hilti PR 30-HVS (200 zł, 100% odliczane przy umowie).",
-                footPaint, margin, max(y, 700f), maxW
+            wrapped("Uwaga: Pomiar z aplikacji Kaszmir AR ma charakter orientacyjny (±15–20 mm). Finalny projekt i cięcie płyt 18 mm (obrzeże PUR, okucia GTV Axis Pro / Silento Pro lub opcja Blum) realizujemy po pomiarze laserowym Hilti PR 30-HVS (200 zł, 100% odliczane przy umowie).",
+                footPaint, max(y, 700f)
             )
             doc.finishPage(page)
 
-            val safeName = m.name.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(28).ifEmpty { "pomiar" }
-            val fileName = "KaszmirAR_${safeName}_${System.currentTimeMillis()}.pdf"
+            val translit = mapOf('ą' to "a", 'ć' to "c", 'ę' to "e", 'ł' to "l", 'ń' to "n",
+                'ó' to "o", 'ś' to "s", 'ź' to "z", 'ż' to "z", 'Ą' to "A", 'Ć' to "C",
+                'Ę' to "E", 'Ł' to "L", 'Ń' to "N", 'Ó' to "O", 'Ś' to "S", 'Ź' to "Z", 'Ż' to "Z")
+            val asciiName = m.name.map { ch -> translit[ch] ?: ch.toString() }.joinToString("")
+            val safeName = asciiName.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(28).trim('_').ifEmpty { "pomiar" }
+            val fileName = "KaszmirAR_${safeName}_${System.currentTimeMillis()}_${(System.nanoTime() and 0xFFFF).toString(16)}.pdf"
             val savedPath: String
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
@@ -177,45 +202,76 @@ object PdfReportGenerator {
                     ?: throw IllegalStateException("Brak strumienia zapisu PDF")
                 out.use { doc.writeTo(it) }
                 val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-                resolver.update(uri, done, null, null)
+                val updated = resolver.update(uri, done, null, null)
+                if (updated == 0) throw IllegalStateException("PDF zapisany, ale niewidoczny w Pobranych")
                 pendingUri = null
                 savedPath = "Pobrane/KaszmirAR/$fileName"
             } else {
                 val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
                     ?: throw IllegalStateException("Brak katalogu Downloads")
                 val dir = File(baseDir, "KaszmirAR")
-                dir.mkdirs()
+                if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("Nie można utworzyć katalogu PDF")
                 val outFile = File(dir, fileName)
-                FileOutputStream(outFile).use { doc.writeTo(it) }
+                val tmpFile = File(dir, "$fileName.tmp")
+                try {
+                    FileOutputStream(tmpFile).use { doc.writeTo(it) }
+                    if (!tmpFile.renameTo(outFile)) {
+                        tmpFile.copyTo(outFile, overwrite = true); tmpFile.delete()
+                    }
+                } catch (e: Exception) {
+                    tmpFile.delete(); throw e
+                }
                 savedPath = outFile.absolutePath
             }
             Result.success(savedPath)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             // Nie zostawiaj osieroconego wpisu IS_PENDING po błędzie zapisu.
             pendingUri?.let { uri ->
                 try { context.contentResolver.delete(uri, null, null) } catch (_: Exception) { }
             }
-            Result.failure(e)
+            Result.failure(if (e is Exception) e else RuntimeException(e.message ?: "Błąd PDF", e))
         } finally {
             try { doc.close() } catch (_: Exception) { }
+            try { photoBmp?.recycle() } catch (_: Exception) { }
         }
     }
 
     private fun drawTopView(canvas: Canvas, m: SavedMeasurement, x: Float, y: Float, width: Float, height: Float): Float {
-        val pts = m.rawPointsMm
-        val minX = pts.minOf { it[0] }.toFloat()
-        val maxX = pts.maxOf { it[0] }.toFloat()
-        val minZ = pts.minOf { it[2] }.toFloat()
-        val maxZ = pts.maxOf { it[2] }.toFloat()
+        val pts = m.rawPointsMm.filter { it.size >= 3 }
+        if (pts.size < 2) return y
+        val depth = m.depthMm.coerceIn(250, 1000).toFloat()
+        // Znak wnętrza: z pomiaru, a dla importu (0) ze skrętu punktów.
+        val sign = when {
+            m.interiorSign > 0 -> 1f
+            m.interiorSign < 0 -> -1f
+            pts.size >= 3 -> {
+                val ax = (pts[1][0] - pts[0][0]).toFloat(); val az = (pts[1][2] - pts[0][2]).toFloat()
+                val bx = (pts[2][0] - pts[1][0]).toFloat(); val bz = (pts[2][2] - pts[1][2]).toFloat()
+                val la = kotlin.math.sqrt(ax * ax + az * az); val lb = kotlin.math.sqrt(bx * bx + bz * bz)
+                if (la > 1f && lb > 1f) {
+                    val dot = (-az / la) * (bx / lb) + (ax / la) * (bz / lb)
+                    if (dot >= 0f) 1f else -1f
+                } else 1f
+            }
+            else -> 1f
+        }
+        // Bounding box łącznie z punktami frontu — front nie wychodzi poza ramkę.
+        val allX = ArrayList<Float>(); val allZ = ArrayList<Float>()
+        pts.forEach { allX.add(it[0].toFloat()); allZ.add(it[2].toFloat()) }
+        for (i in 0 until pts.size - 1) {
+            val a = pts[i]; val b = pts[i + 1]
+            val dx = (b[0] - a[0]).toFloat(); val dz = (b[2] - a[2]).toFloat()
+            val len = kotlin.math.sqrt(dx * dx + dz * dz).coerceAtLeast(1f)
+            val nx = -dz / len * depth * sign; val nz = dx / len * depth * sign
+            allX.add(a[0] + nx); allZ.add(a[2] + nz)
+            allX.add(b[0] + nx); allZ.add(b[2] + nz)
+        }
+        val minX = allX.min(); val maxX = allX.max()
+        val minZ = allZ.min(); val maxZ = allZ.max()
         val spanX = max(1f, maxX - minX)
         val spanZ = max(1f, maxZ - minZ)
-        // Pad uwzględnia linię frontu (głębokość) i etykiety; rzut wyśrodkowany,
-        // także dla jednej ściany (span ~0 w jednej osi).
-        val pad = 44f
-        val scale = min(
-            (width - pad * 2) / max(spanX, m.depthMm.toFloat()),
-            (height - pad * 2) / max(spanZ, m.depthMm.toFloat())
-        )
+        val pad = 36f
+        val scale = min((width - pad * 2) / spanX, (height - pad * 2) / spanZ)
         val offsetX = x + (width - spanX * scale) / 2f
         val offsetY = y + (height - spanZ * scale) / 2f
         fun px(p: List<Int>) = offsetX + (p[0] - minX) * scale
@@ -247,9 +303,8 @@ object PdfReportGenerator {
             val dx = (b[0] - a[0]).toFloat()
             val dz = (b[2] - a[2]).toFloat()
             val len = kotlin.math.sqrt(dx * dx + dz * dz).coerceAtLeast(1f)
-            val sign = if (m.interiorSign == 0) 1f else m.interiorSign.toFloat()
-            val nx = -dz / len * m.depthMm * scale * sign
-            val nz = dx / len * m.depthMm * scale * sign
+            val nx = -dz / len * depth * scale * sign
+            val nz = dx / len * depth * scale * sign
             canvas.drawLine(px(a) + nx, py(a) + nz, px(b) + nx, py(b) + nz, frontPaint)
             val label = "${('A' + i)}: ${m.wallsMm.getOrElse(i) { 0 }}"
             canvas.drawText(label, (px(a) + px(b)) / 2f - 22f, (py(a) + py(b)) / 2f - 8f, labelPaint)
@@ -270,23 +325,4 @@ object PdfReportGenerator {
         return y + height
     }
 
-    private fun drawWrapped(
-        canvas: Canvas,
-        text: String,
-        paint: TextPaint,
-        x: Float,
-        y: Float,
-        width: Int
-    ): Float {
-        val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
-            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-            .setLineSpacing(2f, 1.15f)
-            .setIncludePad(false)
-            .build()
-        canvas.save()
-        canvas.translate(x, y)
-        layout.draw(canvas)
-        canvas.restore()
-        return y + layout.height
-    }
 }

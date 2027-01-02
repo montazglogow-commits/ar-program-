@@ -196,6 +196,35 @@ class ProjectCodecTest {
         assertEquals(2000, pts[2][2])
     }
 
+    @Test fun polishDecimalAngleAndCeilingCm() {
+        val p = ProjectCodec.parseProject(
+            "KM1|typ=kuchnia|wA=3000|wB=2000|h=2600|d=600|ang=90,5|sufit=263|korekt=A:305|krzyw=A:12@1500,A:12@1500,A:9@9999"
+        )
+        assertEquals(90.5, p.anglesDeg.single(), 0.001)
+        assertEquals(2630, p.ceilingMm)
+        assertEquals(mapOf(0 to 3050), p.manualWallsMm)
+        // Duplikat i punkt poza ścianą odrzucone, procent policzony z długości.
+        assertEquals(1, p.curvatures.size)
+        assertEquals(50, p.curvatures.single().percent)
+        assertTrue(p.warnings.any { it.contains("centymetr") })
+    }
+
+    @Test fun jsonStrictAndDeepNestingRejected() {
+        for (bad in listOf(
+            """{"scianyMm":[3000,],"wysokoscMm":2600}""",
+            """{"scianyMm":[01,2000]}""",
+            """{"scianyMm":[1e999,2000]}""",
+            "[".repeat(200) + "]".repeat(200)
+        )) {
+            try {
+                ProjectCodec.parseProject(bad)
+                fail("Powinien odrzucić błędny JSON")
+            } catch (e: ProjectCodec.ImportException) {
+                assertTrue(e.message!!.isNotBlank())
+            }
+        }
+    }
+
     @Test fun invalidInputsGivePolishErrors() {
         for (bad in listOf("", "hello", "{nie json", """{"scianyMm":[10]}""", """{"scianyMm":[3000,2000,1000,500]}""")) {
             try {

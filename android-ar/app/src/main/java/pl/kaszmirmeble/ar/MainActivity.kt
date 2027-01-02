@@ -107,6 +107,11 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private val clearRequested = AtomicBoolean(false)
     private val cancelCollectRequested = AtomicBoolean(false)
     private val clearControlRequested = AtomicBoolean(false)
+    private val clearHeightAnchorRequested = AtomicBoolean(false)
+    private val screenshotInProgress = AtomicBoolean(false)
+    @Volatile private var loadedPersisted = false
+    @Volatile private var draftSuppressed = false
+    private var cameraPermissionAsked = false
 
     private enum class CaptureMode { LAYOUT, HEIGHT, CURVATURE, CONTROL }
     @Volatile private var captureMode = CaptureMode.LAYOUT
@@ -129,6 +134,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     @Volatile private var lastStatusMs = 0L
     @Volatile private var lastStaleUi = false
     private val collectSamples = mutableListOf<FloatArray>() // x,y,z,qx,qy,qz,qw,distCam
+    private var collectLastSampleMs = 0L
     @Volatile private var lastPreviewMs = 0L
     @Volatile private var lastPreviewText = ""
     private var lastUiRefreshMs = 0L
@@ -222,6 +228,13 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         syncRendererConfig()
         bindButtons()
         updateMeasurementUi(emptyList())
+        // Odzysk szkicu po zabiciu procesu / odtworzeniu Activity (anchory AR nieaktywne).
+        projectStore.loadDraft()?.let { draft ->
+            if (draft.wallsMm.isNotEmpty()) {
+                loadMeasurement(draft, persisted = projectStore.draftPersisted(), confirmed = true)
+                txtStatus.text = "Odzyskano niezapisany pomiar „${draft.name}” — anchory AR nieaktywne, edytuj Miarką albo rozpocznij nowy pomiar"
+            }
+        }
     }
 
     private fun syncRendererConfig() {
@@ -251,16 +264,20 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private fun depthLabel(): String =
         customDepthMm?.let { "$it mm (import)" } ?: "${depthsCm[depthIdx]} cm"
 
+    /** mm -> cm bez gubienia końcówki: 2570 -> "257", 2575 -> "257,5". */
+    private fun cmLabel(mm: Int): String =
+        if (mm % 10 == 0) "${mm / 10}" else "${mm / 10},${kotlin.math.abs(mm % 10)}"
+
     private fun refreshHeightButton() {
         btnHeight.text = when {
-            customHeightMm != null -> "W: ${customHeightMm!! / 10}*"
-            measuredCeilingMm != null -> "W: ${effectiveHeightMm() / 10}*"
+            customHeightMm != null -> "W: ${cmLabel(customHeightMm!!)}*"
+            measuredCeilingMm != null -> "W: ${cmLabel(effectiveHeightMm())}*"
             else -> "W: ${heightsCm[heightIdx]}"
         }
     }
 
     private fun refreshDepthButton() {
-        btnDepth.text = customDepthMm?.let { "Gł: ${it / 10}*" } ?: "Gł: ${depthsCm[depthIdx]}"
+        btnDepth.text = customDepthMm?.let { "Gł: ${cmLabel(it)}*" } ?: "Gł: ${depthsCm[depthIdx]}"
     }
 
     private fun refreshModeButtons() {
@@ -389,8 +406,8 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         findViewById<Button>(R.id.btnWa).setOnClickListener {
             val snap = buildSnapshotOrWarn("Najpierw postaw minimum 2 punkty przed wysyłką.") ?: return@setOnClickListener
             val wallsText = snap.wallsMm.mapIndexed { i, w -> "${('A' + i)}=${w}mm" }.joinToString(", ")
-            val angLine = if (snap.anglesDeg.isNotEmpty()) {
-                val parts = snap.anglesDeg.map { deg ->
+            val angLine = if (snap.anglesDeg.any { it.isFinite() }) {
+                val parts = snap.anglesDeg.filter { it.isFinite() }.map { deg ->
                     "${formatAnglePl(deg)}\u00B0 (odchyłka blatu ${countertopDeviationMm(deg, snap.depthMm)} mm)"
                 }
                 "\nKąt narożnika: " + parts.joinToString(" / ")
@@ -400,6 +417,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 if (snap.controlSummary.isNotBlank()) append("\nPomiar kontrolny: ${snap.controlSummary}")
                 if (snap.manualWallsMm.isNotEmpty()) append("\nKorekta z miarki: " + snap.manualWallsMm.entries.sortedBy { it.key }.joinToString(", ") { "${'A' + it.key}=${it.value} mm" })
                 snap.ceilingMm?.let { append("\nSufit: $it mm (zabudowa ${snap.heightMm} mm z luzem)") }
+                append("\n" + completenessOf(snap).summary)
             }
             val msg = "Kaszmir Meble AR v${BuildConfig.VERSION_NAME}\nZabudowa: ${snap.kind} (${snap.layout})\nŚciany: $wallsText (netto ${snap.netMm} mm)$angLine\nWysokość: ${snap.heightMm} mm | Głębokość: ${snap.depthMm} mm\nDekor: ${snap.decorLabel} (${snap.decorCode}) | ${snap.ledLabel}\nDRC: ${snap.drcSummary}\nOrientacyjnie: ${snap.priceRange}$extraLines\n${snap.token}"
             val url = "https://wa.me/48500310600?text=${URLEncoder.encode(msg, "UTF-8")}"
@@ -419,7 +437,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         measuredCeilingMm = null
         customHeightMm = null
         customDepthMm = null
-        heightStage = 0
+        cancelHeightMeasurement()
         captureMode = CaptureMode.LAYOUT
         controlSummary = ""
         curvatureSnapshot = emptyList()
@@ -430,6 +448,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
 
     private fun exitLoadedMode() {
         loadedMode = false
+        loadedPersisted = false
         loadedId = null
         loadedName = null
         loadedPhotoPath = ""
@@ -439,6 +458,13 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         refreshDepthButton()
         refreshModeButtons()
         syncRendererConfig()
+    }
+
+    /** Jedna ścieżka wyjścia z pomiaru sufitu — stary anchor podłogi nie może zostać. */
+    private fun cancelHeightMeasurement() {
+        heightStage = 0
+        heightFloorPoint = null
+        clearHeightAnchorRequested.set(true)
     }
 
     private fun chooseWall(title: String, onChosen: (Int) -> Unit) {
@@ -471,7 +497,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             clearControlRequested.set(true)
             curvatureWallIdx = wall
             captureMode = CaptureMode.CURVATURE
-            heightStage = 0
+            cancelHeightMeasurement()
             refreshModeButtons()
             txtStatus.text = "Krzywizna ściany ${'A' + wall}: wyceluj w środek ściany przy podłodze i kliknij + Punkt (maks. 3 punkty). Ponowne Krzyw. kończy tryb"
         }
@@ -496,7 +522,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             clearControlRequested.set(true)
             controlWallIdx = wall
             captureMode = CaptureMode.CONTROL
-            heightStage = 0
+            cancelHeightMeasurement()
             refreshModeButtons()
             val ref = computeMetrics(lastPointsSnapshot).first.getOrNull(wall)
             txtStatus.text = "Kontrola ściany ${'A' + wall} (obecnie $ref mm): postaw 2 punkty na końcach tej ściany przyciskiem + Punkt"
@@ -506,7 +532,12 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     override fun onResume() {
         super.onResume()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 1001)
+            if (!cameraPermissionAsked) {
+                cameraPermissionAsked = true
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 1001)
+            } else if (!ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.CAMERA)) {
+                txtStatus.text = "Kamera zablokowana — włącz ją w ustawieniach aplikacji, inaczej pomiar AR nie zadziała"
+            }
             return
         }
         startOrResumeArSession()
@@ -519,7 +550,23 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 startOrResumeArSession()
             } else {
                 txtStatus.text = "Bez dostępu do kamery pomiar AR nie zadziała — włącz uprawnienie Kamery w ustawieniach aplikacji"
-                Toast.makeText(this, "Bez dostępu do kamery pomiar AR nie zadziała", Toast.LENGTH_LONG).show()
+                AlertDialog.Builder(this)
+                    .setTitle("Brak dostępu do kamery")
+                    .setMessage("Pomiar AR potrzebuje kamery. Włącz uprawnienie w ustawieniach aplikacji.")
+                    .setPositiveButton("Ustawienia aplikacji") { _, _ ->
+                        try {
+                            startActivity(
+                                Intent(
+                                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.parse("package:$packageName")
+                                )
+                            )
+                        } catch (_: Exception) {
+                            Toast.makeText(this, "Otwórz ustawienia aplikacji ręcznie", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    .setNegativeButton("Później", null)
+                    .show()
             }
         }
     }
@@ -567,7 +614,9 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         heightPointRequested.set(false)
         undoRequested.set(false)
         cancelCollectRequested.set(true)
+        collectingUi = false
         trackingOk = false
+        saveDraftQuietly()
         surfaceView.onPause()
         session?.pause()
     }
@@ -627,6 +676,11 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 collecting = false
                 collectingUi = false
                 collectSamples.clear()
+            }
+            if (clearHeightAnchorRequested.compareAndSet(true, false)) {
+                try { heightFloorAnchor?.detach() } catch (_: Throwable) {}
+                heightFloorAnchor = null
+                heightFloorPoint = null
             }
             if (clearControlRequested.compareAndSet(true, false)) {
                 controlAnchors.forEach { try { it.detach() } catch (_: Throwable) {} }
@@ -716,9 +770,15 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 if (!trackingStable) {
                     collectingUi = false
                     statusUi("Śledzenie słabe albo dopiero wróciło — poczekaj chwilę i kliknij + Punkt jeszcze raz")
+                } else if (captureMode != CaptureMode.HEIGHT && heightStage == 0 &&
+                    anchorsGl.isNotEmpty() && anchorsGl.any { it.trackingState != TrackingState.TRACKING }
+                ) {
+                    collectingUi = false
+                    statusUi("Poprzednie punkty nie odzyskały śledzenia — poruszaj powoli telefonem po pomieszczeniu albo zacznij pomiar od nowa", toast = true)
                 } else if (!collecting) {
                     collecting = true
                     collectStartMs = nowMs
+                    collectLastSampleMs = nowMs
                     collectMode = if (heightStage > 0) CaptureMode.HEIGHT else captureMode
                     collectHeightStage = heightStage
                     collectWallIdx = when (collectMode) {
@@ -732,7 +792,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             heightPointRequested.set(false)
 
             if (collecting) {
-                if (!isTracking) {
+                if (!trackingStable) {
                     collecting = false
                     collectingUi = false
                     collectSamples.clear()
@@ -751,9 +811,10 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                         collectSamples.add(
                             floatArrayOf(hp.tx(), hp.ty(), hp.tz(), q[0], q[1], q[2], q[3], distCam)
                         )
+                        collectLastSampleMs = nowMs
                     }
                     val elapsed = nowMs - collectStartMs
-                    if (elapsed >= 450L && collectSamples.size >= 3) {
+                    if (elapsed >= 450L && collectSamples.size >= 3 && nowMs - collectLastSampleMs <= 200L) {
                         collecting = false
                         collectingUi = false
                         val samples = collectSamples.toList()
@@ -824,6 +885,10 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 furnitureRenderer.drawScene(pts, camPos, viewMatrix, projMatrix, extra)
             }
         } catch (e: Throwable) {
+            trackingOk = false
+            collecting = false
+            collectingUi = false
+            collectSamples.clear()
             val now = System.currentTimeMillis()
             if (now - lastErrorMs > 2000L) {
                 lastErrorMs = now
@@ -1243,18 +1308,30 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private fun calcPriceRange(netMm: Int): String =
         MeasurementMath.priceRange(netMm, isWardrobe, effectiveHeightMm())
 
+    private fun completenessOf(snap: SavedMeasurement): MeasurementMath.Completeness =
+        MeasurementMath.completeness(
+            wallsMm = snap.wallsMm,
+            depthMm = snap.depthMm,
+            anglesDeg = snap.anglesDeg,
+            hasCeiling = snap.ceilingMm != null,
+            hasControl = snap.controlSummary.isNotBlank() && !snap.controlSummary.startsWith("Import"),
+            curvatureCount = snap.curvatures.size,
+            manualCount = snap.manualWallsMm.size,
+            stale = anchorsStale && !loadedMode
+        )
+
     private fun layoutCode(wallCount: Int): String = when (wallCount) {
         0, 1 -> "I"
         2 -> "L"
         else -> "U"
     }
 
-    private fun buildSnapshotOrWarn(warnMsg: String): SavedMeasurement? {
-        if (collectingUi) {
+    private fun buildSnapshotOrWarn(warnMsg: String, silent: Boolean = false): SavedMeasurement? {
+        if (collectingUi && !silent) {
             Toast.makeText(this, "Poczekaj — zbieram próbki punktu", Toast.LENGTH_SHORT).show()
             return null
         }
-        if (anchorsStale && !loadedMode) {
+        if (anchorsStale && !loadedMode && !silent) {
             Toast.makeText(
                 this,
                 "UWAGA: śledzenie utracone — eksportuję ostatni dobry pomiar, sprawdź wymiary",
@@ -1263,7 +1340,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         }
         val pts = lastPointsSnapshot
         if (pts.size < 2) {
-            Toast.makeText(this, warnMsg, Toast.LENGTH_SHORT).show()
+            if (!silent) Toast.makeText(this, warnMsg, Toast.LENGTH_SHORT).show()
             return null
         }
         val (walls, netMm, angles) = computeMetrics(pts)
@@ -1337,8 +1414,18 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         )
     }
 
+    /** Autosave w onPause: niezapisany pomiar przeżyje zabicie procesu i zmianę motywu. */
+    private fun saveDraftQuietly() {
+        try {
+            if (lastPointsSnapshot.size >= 2) {
+                if (!draftSuppressed) buildSnapshotOrWarn("", silent = true)?.let { projectStore.saveDraft(it, loadedPersisted) }
+            }
+        } catch (_: Exception) { }
+    }
+
     private fun updateMeasurementUi
 (pts: List<FloatArray>) {
+        draftSuppressed = false
         val (walls, netMm, angles) = computeMetrics(pts)
         val kindLabel = if (isWardrobe) "Szafa" else "Kuchnia"
         val layout = layoutCode(walls.size)
@@ -1364,7 +1451,15 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 } else ""
                 val staleNote = if (anchorsStale && !loadedMode) " · UWAGA: śledzenie utracone, pokazuję ostatni dobry pomiar" else ""
                 if (System.currentTimeMillis() - lastStatusMs > 4000L) {
-                    txtStatus.text = "DRC: $drc$curvNote$staleNote"
+                    val completeness = MeasurementMath.completeness(
+                        wallsMm = walls, depthMm = effectiveDepthMm(), anglesDeg = angles,
+                        hasCeiling = measuredCeilingMm != null,
+                        hasControl = controlSummary.isNotBlank() && !controlSummary.startsWith("Import"),
+                        curvatureCount = curvatureSnapshot.size,
+                        manualCount = manualWallsMm.size,
+                        stale = anchorsStale && !loadedMode
+                    )
+                    txtStatus.text = "DRC: $drc$curvNote$staleNote · Kompletność ${completeness.scorePercent}%"
                 }
                 txtMeasure.text = "$wallsText mm (netto $netMm)$angText"
                 txtPrice.text = "$price · $infoLine"
@@ -1442,7 +1537,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                         heightIdx = which - 1
                         measuredCeilingMm = null
                         customHeightMm = null
-                        heightStage = 0
+                        cancelHeightMeasurement()
                         captureMode = CaptureMode.LAYOUT
                         refreshModeButtons()
                         refreshHeightButton()
@@ -1458,7 +1553,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                     }
                     options[which].startsWith("Usuń zmierzony sufit") -> {
                         measuredCeilingMm = null
-                        heightStage = 0
+                        cancelHeightMeasurement()
                         captureMode = CaptureMode.LAYOUT
                         refreshModeButtons()
                         refreshHeightButton()
@@ -1467,7 +1562,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                         Toast.makeText(this, "Wysokość wraca do listy: ${heightsCm[heightIdx]} cm", Toast.LENGTH_SHORT).show()
                     }
                     else -> {
-                        heightStage = 0
+                        cancelHeightMeasurement()
                         captureMode = CaptureMode.LAYOUT
                         refreshModeButtons()
                         txtStatus.text = "Pomiar wysokości anulowany"
@@ -1479,6 +1574,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     }
 
     private fun startHeightMeasurement() {
+        cancelHeightMeasurement()
         customHeightMm = null
         refreshHeightButton()
         cancelCollectRequested.set(true)
@@ -1519,7 +1615,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                     0 -> saveCurrentMeasurementDialog()
                     1 -> showImportProjectDialog()
                     2 -> startExportBackup()
-                    3 -> openBackupFile.launch(arrayOf("*/*"))
+                    3 -> launchPicker { openBackupFile.launch(arrayOf("*/*")) }
                     else -> showSavedMeasurementDialog(items[which - 4])
                 }
             }
@@ -1528,6 +1624,14 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     }
 
     // ------------------------------------------ import projektu i kopia (2.6)
+
+    private fun launchPicker(block: () -> Unit) {
+        try {
+            block()
+        } catch (_: Exception) {
+            Toast.makeText(this, "Brak systemowego wyboru plików na tym telefonie — wklej projekt ze schowka", Toast.LENGTH_LONG).show()
+        }
+    }
 
     private fun showImportProjectDialog() {
         AlertDialog.Builder(this)
@@ -1545,7 +1649,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                             handleImportedProjectText(text)
                         }
                     }
-                    1 -> openProjectFile.launch(arrayOf("*/*"))
+                    1 -> launchPicker { openProjectFile.launch(arrayOf("*/*")) }
                     2 -> showPasteProjectDialog()
                 }
             }
@@ -1568,9 +1672,13 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     }
 
     private fun handleImportedProjectText(text: String) {
+        if (text.length > MAX_PROJECT_FILE_BYTES) {
+            Toast.makeText(this, "Tekst projektu jest za duży (limit 2 MB) — wklej sam token KM1| albo JSON", Toast.LENGTH_LONG).show()
+            return
+        }
         val project = try {
             ProjectCodec.parseProject(text)
-        } catch (e: ProjectCodec.ImportException) {
+        } catch (e: Exception) {
             AlertDialog.Builder(this)
                 .setTitle("Nie udało się wczytać projektu")
                 .setMessage(e.message)
@@ -1581,12 +1689,20 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val snap = buildImportedMeasurement(project)
         AlertDialog.Builder(this)
             .setTitle("Projekt wczytany: ${snap.name}")
-            .setMessage(project.summary() + "\n\nNetto: ${snap.netMm} mm | ${snap.drcSummary}\nOrientacyjnie: ${snap.priceRange}")
-            .setPositiveButton("Wczytaj do edycji") { _, _ -> loadMeasurement(snap) }
+            .setMessage(
+                project.summary() + "\n\nNetto: ${snap.netMm} mm | ${snap.drcSummary}\nOrientacyjnie: ${snap.priceRange}\n" +
+                    completenessOf(snap).summary +
+                    (if (project.decorCode.isNotBlank() && !project.decorCode.equals(snap.decorCode, ignoreCase = true))
+                        "\nUwaga: nieznany dekor ${project.decorCode} — podstawiono ${snap.decorLabel} (${snap.decorCode})." else "") +
+                    (if (project.ledToken.isNotBlank() && project.ledToken.lowercase() !in listOf("brak", "none", "bez", "0", "3000k", "3k", "3000", "4000k", "4k", "4000") &&
+                        ledLabels.none { it.equals(project.ledToken, ignoreCase = true) })
+                        "\nUwaga: nieznane LED „${project.ledToken}” — podstawiono ${snap.ledLabel}." else "")
+            )
+            .setPositiveButton("Wczytaj do edycji") { _, _ -> loadMeasurement(snap, persisted = false) }
             .setNeutralButton("Zapisz w folderach") { _, _ ->
                 if (projectStore.save(snap)) {
                     Toast.makeText(this, "Zapisano w folderach: ${snap.name}", Toast.LENGTH_LONG).show()
-                    loadMeasurement(snap)
+                    loadMeasurement(snap, persisted = true, confirmed = true)
                 } else {
                     Toast.makeText(this, "Błąd zapisu folderu", Toast.LENGTH_LONG).show()
                 }
@@ -1671,7 +1787,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             return
         }
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", Locale.getDefault()).format(java.util.Date())
-        createBackupFile.launch("kaszmir-ar-kopia-$stamp.json")
+        launchPicker { createBackupFile.launch("kaszmir-ar-kopia-$stamp.json") }
     }
 
     private fun exportBackupToUri(uri: Uri) {
@@ -1683,6 +1799,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                     ?: throw IllegalStateException("Nie można otworzyć pliku do zapisu")
                 out.use { it.write(result.json.toByteArray(Charsets.UTF_8)) }
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     val photoNote = when {
                         result.photosSkipped > 0 -> " Zdjęć w kopii: ${result.photosIncluded}, pominiętych: ${result.photosSkipped}."
                         result.photosIncluded > 0 -> " Zdjęć w kopii: ${result.photosIncluded}."
@@ -1708,6 +1825,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 try {
                     val result = projectStore.importBackup(text)
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         val limitNote = if (result.droppedOverLimit > 0)
                             " UWAGA: ${result.droppedOverLimit} folderów nie zmieściło się w limicie 100." else ""
                         AlertDialog.Builder(this)
@@ -1722,6 +1840,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                     }
                 } catch (e: ProjectCodec.ImportException) {
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         AlertDialog.Builder(this)
                             .setTitle("Nie udało się wczytać kopii")
                             .setMessage(e.message)
@@ -1730,7 +1849,8 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
-                        Toast.makeText(this, "Błąd importu kopii: ${e.message}", Toast.LENGTH_LONG).show()
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        Toast.makeText(this, "Błąd importu kopii — plik może być uszkodzony", Toast.LENGTH_LONG).show()
                     }
                 }
             }.start()
@@ -1757,10 +1877,11 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                     buffer.toByteArray()
                 }
                 val text = String(bytes, Charsets.UTF_8)
-                runOnUiThread { onText(text) }
+                runOnUiThread { if (!isFinishing && !isDestroyed) onText(text) }
             } catch (e: Exception) {
                 runOnUiThread {
-                    Toast.makeText(this, "Błąd odczytu pliku: ${e.message}", Toast.LENGTH_LONG).show()
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    Toast.makeText(this, "Błąd odczytu pliku — wybierz plik jeszcze raz", Toast.LENGTH_LONG).show()
                 }
             }
         }.start()
@@ -1769,13 +1890,15 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
 
     private fun saveCurrentMeasurementDialog() {
         val snap = buildSnapshotOrWarn("Postaw min. 2 punkty, aby zapisać pomiar.") ?: return
-        if (loadedMode && loadedId != null) {
+        if (loadedMode && loadedId != null && loadedPersisted) {
             AlertDialog.Builder(this)
                 .setTitle("Zapisać zmiany?")
                 .setMessage("Edytujesz folder „${snap.name}”. Zapisać zmiany w tym folderze czy jako nowy pomiar?")
                 .setPositiveButton("Zapisz zmiany") { _, _ ->
                     val toSave = snap.copy(photoPath = persistPhotoForSave(snap))
                     if (projectStore.update(toSave)) {
+                        projectStore.clearDraft()
+                        draftSuppressed = true
                         loadedPhotoPath = toSave.photoPath
                         Toast.makeText(this, "Zapisano zmiany: ${toSave.name}", Toast.LENGTH_SHORT).show()
                     } else {
@@ -1804,8 +1927,11 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 val named = snap.copy(name = customName)
                 val toSave = named.copy(photoPath = persistPhotoForSave(named))
                 if (projectStore.save(toSave)) {
+                    projectStore.clearDraft()
+                    draftSuppressed = true
                     if (loadedMode) {
                         loadedId = toSave.id
+                        loadedPersisted = true
                         loadedName = toSave.name
                         loadedPhotoPath = toSave.photoPath
                     }
@@ -1823,7 +1949,9 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val src = File(snap.photoPath)
         if (snap.photoPath.isBlank() || !src.isFile) return snap.photoPath
         val dir = File(filesDir, "photos").apply { mkdirs() }
-        val dest = File(dir, "${snap.id}.jpg")
+        val safeId = snap.id.replace(Regex("[^A-Za-z0-9_-]"), "_").take(80).trim('_')
+            .ifEmpty { "folder_${snap.id.hashCode().toUInt()}" }
+        val dest = File(dir, "$safeId.jpg")
         if (src.absolutePath == dest.absolutePath) return dest.absolutePath
         return try {
             src.copyTo(dest, overwrite = true)
@@ -1839,6 +1967,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             append("Ściany: ${sel.wallsMm.joinToString(", ")} mm\n")
             append("Netto: ${sel.netMm} mm | W: ${sel.heightMm} | Gł: ${sel.depthMm}\n")
             append("Dekor: ${sel.decorLabel} (${sel.decorCode})\nDRC: ${sel.drcSummary}\nCena: ${sel.priceRange}")
+            append("\n" + completenessOf(sel).summary)
             if (sel.curvatures.isNotEmpty()) {
                 append("\nKrzywizna: " + sel.curvatures.joinToString(", ") {
                     "${('A' + it.wallIndex)} ${it.deviationMm} mm"
@@ -1850,7 +1979,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         AlertDialog.Builder(this)
             .setTitle(sel.name)
             .setMessage(details)
-            .setItems(arrayOf("Wczytaj / edytuj", "PDF A4", "Kopiuj KM1|", "Usuń folder")) { _, which ->
+            .setItems(arrayOf("Wczytaj / edytuj", "PDF A4", "Kopiuj KM1|", "Duplikuj folder", "Usuń folder")) { _, which ->
                 when (which) {
                     0 -> loadMeasurement(sel)
                     1 -> generatePdfAsync(sel)
@@ -1860,9 +1989,29 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                         Toast.makeText(this, "Skopiowano KM1|", Toast.LENGTH_SHORT).show()
                     }
                     3 -> {
-                        projectStore.deleteById(sel.id)
-                        if (loadedId == sel.id) exitLoadedMode()
-                        Toast.makeText(this, "Usunięto z folderów", Toast.LENGTH_SHORT).show()
+                        val copy = sel.copy(
+                            id = "m_${System.currentTimeMillis()}",
+                            name = (sel.name + " (kopia)").take(60),
+                            date = ProjectStore.nowStamp()
+                        )
+                        val toSave = copy.copy(photoPath = persistPhotoForSave(copy))
+                        Toast.makeText(
+                            this,
+                            if (projectStore.save(toSave)) "Zduplikowano: ${toSave.name}" else "Błąd duplikowania folderu",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    4 -> {
+                        AlertDialog.Builder(this)
+                            .setTitle("Usunąć folder?")
+                            .setMessage("„${sel.name}” (${sel.date}) zostanie trwale usunięty z folderów. Tej operacji nie da się cofnąć.")
+                            .setPositiveButton("Usuń") { _, _ ->
+                                projectStore.deleteById(sel.id)
+                                if (loadedId == sel.id) exitLoadedMode()
+                                Toast.makeText(this, "Usunięto z folderów", Toast.LENGTH_SHORT).show()
+                            }
+                            .setNegativeButton("Anuluj", null)
+                            .show()
                     }
                 }
             }
@@ -1871,7 +2020,18 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     }
 
     // 2.5 / nr 9: wczytanie zapisanego pomiaru do edycji (Miarka, konfiguracja, PDF/KM1/WA).
-    private fun loadMeasurement(sel: SavedMeasurement) {
+    private fun loadMeasurement(sel: SavedMeasurement, persisted: Boolean = true, confirmed: Boolean = false) {
+        if (!confirmed && lastPointsSnapshot.size >= 2 && sel.id != loadedId) {
+            AlertDialog.Builder(this)
+                .setTitle("Masz bieżący pomiar")
+                .setMessage("Wczytanie „${sel.name}” zastąpi bieżący pomiar na ekranie. Zapisane foldery zostają bez zmian. Kontynuować?")
+                .setPositiveButton("Wczytaj") { _, _ -> loadMeasurement(sel, persisted, confirmed = true) }
+                .setNegativeButton("Anuluj", null)
+                .show()
+            return
+        }
+        cancelCollectRequested.set(true)
+        collectingUi = false
         val pts: List<FloatArray> = if (sel.rawPointsMm.size >= 2) {
             sel.rawPointsMm.map { p -> floatArrayOf(p[0] / 1000f, p[1] / 1000f, p[2] / 1000f) }
         } else {
@@ -1884,6 +2044,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         }
         clearRequested.set(true)
         loadedMode = true
+        loadedPersisted = persisted
         loadedId = sel.id
         loadedName = sel.name
         loadedPhotoPath = sel.photoPath
@@ -1950,18 +2111,25 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 res.onSuccess { path ->
                     Toast.makeText(this, "Zapisano PDF: $path", Toast.LENGTH_LONG).show()
                 }.onFailure { err ->
-                    Toast.makeText(this, "Błąd PDF: ${err.message}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Błąd PDF — spróbuj jeszcze raz", Toast.LENGTH_LONG).show()
                 }
             }
         }.start()
     }
 
     private fun captureArScreenshot() {
-
         if (surfaceView.width <= 0 || surfaceView.height <= 0) return
+        if (!screenshotInProgress.compareAndSet(false, true)) {
+            Toast.makeText(this, "Zrzut już się zapisuje…", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!trackingOk && !loadedMode) {
+            Toast.makeText(this, "Uwaga: brak stabilnego śledzenia — kadr może nie pokazywać zabudowy", Toast.LENGTH_LONG).show()
+        }
         val bmp = Bitmap.createBitmap(surfaceView.width, surfaceView.height, Bitmap.Config.ARGB_8888)
         PixelCopy.request(surfaceView, bmp, { copyResult ->
             if (copyResult != PixelCopy.SUCCESS) {
+                screenshotInProgress.set(false)
                 Toast.makeText(this, "Nie udało się zapisać kadru AR (kod $copyResult)", Toast.LENGTH_SHORT).show()
                 return@request
             }
@@ -1981,6 +2149,8 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             canvas.drawText(txtMeasure.text.toString(), 24f, 84f, sPaint)
 
             // Kopia do PDF (nr 10) — pomniejszona, w prywatnym katalogu aplikacji.
+            // Kompresja i zapis poza wątkiem UI.
+            Thread {
             try {
                 val maxSide = 1600
                 val scale = minOf(1f, maxSide.toFloat() / maxOf(bmp.width, bmp.height))
@@ -1997,7 +2167,11 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 if (loadedMode) loadedPhotoPath = File(filesDir, "last_ar.jpg").absolutePath
             } catch (_: Exception) { }
             val saved = saveJpegToGallery(bmp)
-            Toast.makeText(this, saved, Toast.LENGTH_LONG).show()
+            screenshotInProgress.set(false)
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) Toast.makeText(this, saved, Toast.LENGTH_LONG).show()
+            }
+            }.start()
         }, Handler(Looper.getMainLooper()))
     }
 

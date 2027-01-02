@@ -18,7 +18,7 @@ class XRayFurnitureRenderer {
     private var mvpUniform = 0
     private var colorUniform = 0
     private val vpMatrix = FloatArray(16)
-    private var frozenInteriorSign: Float? = null
+    @Volatile private var frozenInteriorSign: Float? = null
     private var reusableBuffer: FloatBuffer = ByteBuffer.allocateDirect(4096 * 4)
         .order(ByteOrder.nativeOrder()).asFloatBuffer()
 
@@ -38,12 +38,19 @@ class XRayFurnitureRenderer {
     )
 
     fun createOnGlThread() {
-        if (program != 0) GLES20.glDeleteProgram(program)
+        // Nowy kontekst EGL: nie usuwać starych ID (mogą należeć do nowych obiektów).
         program = 0
         val vs = compileShader(GLES20.GL_VERTEX_SHADER, VS)
         val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, FS)
-        if (vs == 0 || fs == 0) return
+        if (vs == 0 || fs == 0) {
+            if (vs != 0) GLES20.glDeleteShader(vs)
+            if (fs != 0) GLES20.glDeleteShader(fs)
+            return
+        }
         val created = GLES20.glCreateProgram()
+        if (created == 0) {
+            GLES20.glDeleteShader(vs); GLES20.glDeleteShader(fs); return
+        }
         GLES20.glAttachShader(created, vs)
         GLES20.glAttachShader(created, fs)
         GLES20.glLinkProgram(created)
@@ -60,20 +67,27 @@ class XRayFurnitureRenderer {
         posAttrib = GLES20.glGetAttribLocation(program, "a_Pos")
         mvpUniform = GLES20.glGetUniformLocation(program, "u_Mvp")
         colorUniform = GLES20.glGetUniformLocation(program, "u_Color")
+        if (posAttrib < 0 || mvpUniform < 0 || colorUniform < 0) {
+            Log.e("KaszmirAR", "XRay: brak atrybutu/uniformu")
+            GLES20.glDeleteProgram(program); program = 0
+        }
     }
 
     fun resetInteriorSign() {
         frozenInteriorSign = null
     }
 
-    fun interiorSign(): Int = when {
-        frozenInteriorSign == null -> 0
-        frozenInteriorSign!! >= 0f -> 1
-        else -> -1
+    fun interiorSign(): Int {
+        val s = frozenInteriorSign
+        return if (s == null) 0 else if (s >= 0f) 1 else -1
     }
 
     fun setInteriorSign(sign: Int) {
-        frozenInteriorSign = if (sign == 0) null else sign.toFloat()
+        frozenInteriorSign = when {
+            sign == 0 -> null
+            sign > 0 -> 1f
+            else -> -1f
+        }
     }
 
     fun drawScene(
@@ -85,6 +99,8 @@ class XRayFurnitureRenderer {
     ) {
         if (points.size < 2) frozenInteriorSign = null
         if (points.isEmpty() || program == 0) return
+        if (points.any { it.size < 3 || !it[0].isFinite() || !it[1].isFinite() || !it[2].isFinite() }) return
+        if (camPos.size < 3 || !camPos[0].isFinite() || !camPos[2].isFinite()) return
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
         GLES20.glUseProgram(program)
         GLES20.glEnable(GLES20.GL_BLEND)
@@ -95,7 +111,7 @@ class XRayFurnitureRenderer {
         }
         // Punkty krzywizny / pomiaru kontrolnego — mniejsze znaczniki.
         for (extra in extraPoints) {
-            drawMarker(extra, false)
+            if (extra.size >= 3) drawMarker(extra, false, extra = true)
         }
 
         if (points.size < 2) {
@@ -119,15 +135,32 @@ class XRayFurnitureRenderer {
 
         // Strona zabudowy zamrożona po postawieniu punktów: przejście kamerą
         // na drugą stronę linii nie odwraca bryły przez ścianę.
+        // Przy 2 punktach znak liczony na żywo z kamery (nie zamrażamy błędnej
+        // strony z ciasnego narożnika); zamrożenie dopiero od 3. punktu.
         val turnSign = frozenInteriorSign ?: computeInteriorSign(points, camPos).also {
-            if (points.size >= 2) frozenInteriorSign = it
+            if (points.size >= 3) frozenInteriorSign = it
         }
-        val baseY = points.minOf { it[1] }
+        val safeDepth = depthM.coerceIn(0.25f, 1.0f)
 
         for (i in 0 until points.size - 1) {
             val p1 = points[i]
             val p2 = points[i + 1]
-            val startOffset = if (i > 0) depthM else 0f
+            // Offset narożnika zależny od kąta: depth / tan(theta/2).
+            var startOffset = 0f
+            if (i > 0) {
+                val prev = points[i - 1]
+                val ax = p1[0] - prev[0]; val az = p1[2] - prev[2]
+                val bx = p2[0] - p1[0]; val bz = p2[2] - p1[2]
+                val la = sqrt(ax * ax + az * az); val lb = sqrt(bx * bx + bz * bz)
+                if (la > 0.05f && lb > 0.05f) {
+                    val cosT = ((ax * bx + az * bz) / (la * lb)).coerceIn(-1f, 1f)
+                    val theta = kotlin.math.acos(cosT) // 0 = prosto
+                    val interior = (Math.PI - theta).toFloat() // kąt wewnętrzny
+                    val tanHalf = kotlin.math.tan((interior / 2f).coerceIn(0.15f, 1.45f))
+                    startOffset = if (tanHalf > 0.05f) (safeDepth / tanHalf).coerceIn(0f, 2.5f) else safeDepth
+                } else startOffset = safeDepth
+            }
+            val baseY = min(p1[1], p2[1])
             drawWallFurniture(p1, p2, baseY, turnSign, startOffset)
         }
 
@@ -166,8 +199,8 @@ class XRayFurnitureRenderer {
         return if (dotToCam >= 0f) 1f else -1f
     }
 
-    private fun drawMarker(p: FloatArray, isFirst: Boolean) {
-        val r = 0.09f
+    private fun drawMarker(p: FloatArray, isFirst: Boolean, extra: Boolean = false) {
+        val r = if (extra) 0.05f else 0.09f
         val y = p[1] + 0.01f
         val verts = if (isFirst) {
             floatArrayOf(
@@ -182,7 +215,9 @@ class XRayFurnitureRenderer {
                 p[0], y, p[2], p[0], y + 0.16f, p[2]
             )
         }
-        drawPrimitives(GLES20.GL_LINES, verts, floatArrayOf(0.91f, 0.78f, 0.49f, 1.0f), 4f)
+        val color = if (extra) floatArrayOf(0.45f, 0.75f, 0.95f, 1.0f)
+        else floatArrayOf(0.91f, 0.78f, 0.49f, 1.0f)
+        drawPrimitives(GLES20.GL_LINES, verts, color, 4f)
     }
 
     private fun drawWallFurniture(
@@ -211,8 +246,8 @@ class XRayFurnitureRenderer {
         val ex = p2[0]
         val ez = p2[2]
 
-        val d = depthM
-        val h = heightM
+        val d = depthM.coerceIn(0.25f, 1.0f)
+        val h = heightM.coerceIn(0.4f, 3.2f)
         val rgb = decorRgb[decorIndex.coerceIn(0, decorRgb.lastIndex)]
         val fillAlpha = if (viewMode == 1) 0.24f else 0.84f
         val fillColor = floatArrayOf(rgb[0], rgb[1], rgb[2], fillAlpha)
@@ -255,11 +290,11 @@ class XRayFurnitureRenderer {
         addLine(x0, y1, z0, fx0, y1, fz0); addLine(x1, y1, z1, fx1, y1, fz1)
 
         val widthMm = effLen * 1000.0
-        val divisions = if (isWardrobe) {
+        val divisions = (if (isWardrobe) {
             max(1, ceil(widthMm / 650.0).toInt())
         } else {
             max(1, ceil(widthMm / 600.0).toInt())
-        }
+        }).coerceAtMost(24)
         val outEps = 0.004f
         for (k in 1 until divisions) {
             val t = k.toFloat() / divisions.toFloat()
@@ -268,16 +303,19 @@ class XRayFurnitureRenderer {
             addLine(lx, y0, lz, lx, y1, lz)
         }
 
-        if (!isWardrobe) {
+        if (!isWardrobe && h > 0.95f) {
             val yBlat = y0 + 0.86f
-            val yUpper = y0 + 1.44f
+            val yUpper = min(y0 + 1.44f, y1 - 0.05f)
             addLine(fx0 + nx * outEps, yBlat, fz0 + nz * outEps, fx1 + nx * outEps, yBlat, fz1 + nz * outEps)
             addLine(fx0 + nx * outEps, yUpper, fz0 + nz * outEps, fx1 + nx * outEps, yUpper, fz1 + nz * outEps)
         }
+        // Krawędzie współplanar­ne z wypełnieniem 3D: LEQUAL, żeby obrys nie znikał.
+        if (viewMode == 2) GLES20.glDepthFunc(GLES20.GL_LEQUAL)
         drawPrimitives(GLES20.GL_LINES, edges.toFloatArray(), edgeColor, 3f)
+        if (viewMode == 2) GLES20.glDepthFunc(GLES20.GL_LESS)
 
         if (ledMode != 0) {
-            val ledY = if (isWardrobe) (y1 - 0.04f) else (y0 + 1.44f)
+            val ledY = if (isWardrobe) (y1 - 0.04f) else min(y0 + 1.44f, y1 - 0.04f)
             val ledHalfH = 0.016f
             val lx0 = fx0 + nx * 0.008f
             val lz0 = fz0 + nz * 0.008f

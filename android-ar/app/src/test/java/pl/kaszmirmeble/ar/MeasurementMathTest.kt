@@ -38,13 +38,38 @@ class MeasurementMathTest {
     }
 
     @Test fun drcDoesNotInventModules() {
-        assertTrue(MeasurementMath.drcSummary(listOf(300), 600, isWardrobe = false).contains("1 mod."))
+        assertTrue(MeasurementMath.drcSummary(listOf(300), 600, isWardrobe = false).contains("1 × 300mm mod."))
         assertTrue(MeasurementMath.drcSummary(listOf(3000, 400), 600, isWardrobe = false).contains("za krótka"))
     }
 
     @Test fun controlVerdict() {
         assertTrue(MeasurementMath.controlVerdict(3000, 3005).startsWith("zgodny"))
         assertTrue(MeasurementMath.controlVerdict(3000, 3100).startsWith("DUŻY"))
+    }
+
+    @Test fun equalPartsSumExactly() {
+        val mods = MeasurementMath.equalPartsMm(3001, 600)
+        assertEquals(3001, mods.sum())
+        assertTrue(mods.all { it <= 600 })
+        assertTrue(mods.max() - mods.min() <= 1)
+        // Szafa 1306: 2 skrzydła po 648/649 + szczeliny 3x3 = 1306 (nie 3 skrzydła).
+        val drc = MeasurementMath.drcSummary(listOf(1306), 600, isWardrobe = true)
+        assertTrue(drc, drc.contains("2 × 648"))
+        assertTrue(MeasurementMath.drcSummary(listOf(3001), 600, isWardrobe = false).contains("6 × 500"))
+    }
+
+    @Test fun completenessChecklist() {
+        val full = MeasurementMath.completeness(
+            wallsMm = listOf(3000, 2000), depthMm = 600, anglesDeg = listOf(90.0),
+            hasCeiling = true, hasControl = true, curvatureCount = 1, manualCount = 0
+        )
+        assertEquals(100, full.scorePercent)
+        val bare = MeasurementMath.completeness(
+            wallsMm = listOf(3000, 2000), depthMm = 600, anglesDeg = listOf(90.0),
+            hasCeiling = false, hasControl = false, curvatureCount = 0, manualCount = 0
+        )
+        assertEquals(60, bare.scorePercent)
+        assertTrue(bare.summary.contains("sufitu"))
     }
 
     @Test fun priceRange() {

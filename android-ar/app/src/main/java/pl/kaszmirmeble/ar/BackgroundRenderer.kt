@@ -28,8 +28,9 @@ class BackgroundRenderer {
 
     fun createOnGlThread() {
         texCoordsReady = false
-        if (textureId != -1) GLES20.glDeleteTextures(1, intArrayOf(textureId), 0)
-        if (program != 0) GLES20.glDeleteProgram(program)
+        // Nowy kontekst EGL: stare ID należą do poprzedniego kontekstu i mogą
+        // pokrywać się z nowymi obiektami — nie usuwać, tylko zapomnieć.
+        textureId = -1
         program = 0
         val textures = IntArray(1)
         GLES20.glGenTextures(1, textures, 0)
@@ -41,8 +42,15 @@ class BackgroundRenderer {
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         val vShader = compileShader(GLES20.GL_VERTEX_SHADER, VERTEX_SHADER)
         val fShader = compileShader(GLES20.GL_FRAGMENT_SHADER, FRAGMENT_SHADER)
-        if (vShader == 0 || fShader == 0) return
+        if (vShader == 0 || fShader == 0) {
+            if (vShader != 0) GLES20.glDeleteShader(vShader)
+            if (fShader != 0) GLES20.glDeleteShader(fShader)
+            return
+        }
         val created = GLES20.glCreateProgram()
+        if (created == 0) {
+            GLES20.glDeleteShader(vShader); GLES20.glDeleteShader(fShader); return
+        }
         GLES20.glAttachShader(created, vShader)
         GLES20.glAttachShader(created, fShader)
         GLES20.glLinkProgram(created)
@@ -59,6 +67,10 @@ class BackgroundRenderer {
         positionAttrib = GLES20.glGetAttribLocation(program, "a_Position")
         texCoordAttrib = GLES20.glGetAttribLocation(program, "a_TexCoord")
         texUniform = GLES20.glGetUniformLocation(program, "sTexture")
+        if (positionAttrib < 0 || texCoordAttrib < 0 || texUniform < 0) {
+            Log.e("KaszmirAR", "Background: brak atrybutu/uniformu")
+            GLES20.glDeleteProgram(program); program = 0
+        }
     }
 
     fun draw(frame: Frame) {

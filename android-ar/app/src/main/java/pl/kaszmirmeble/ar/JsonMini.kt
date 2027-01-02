@@ -10,6 +10,9 @@ object JsonMini {
 
     class JsonException(message: String) : Exception(message)
 
+    /** Limit zagnieżdżenia — uszkodzony/złośliwy plik nie wysadzi stosu parsera. */
+    private const val MAX_DEPTH = 100
+
     fun parse(text: String): Any? {
         val p = Parser(text)
         p.skipWs()
@@ -99,11 +102,12 @@ object JsonMini {
 
         private fun fail(msg: String): Nothing = throw JsonException("$msg (pozycja $pos)")
 
-        fun readValue(): Any? {
+        fun readValue(depth: Int = 0): Any? {
+            if (depth > MAX_DEPTH) fail("JSON zagnieżdżony zbyt głęboko")
             if (atEnd()) fail("Pusty JSON")
             return when (text[pos]) {
-                '{' -> readObject()
-                '[' -> readArray()
+                '{' -> readObject(depth)
+                '[' -> readArray(depth)
                 '"' -> readString()
                 't' -> { expect("true"); true }
                 'f' -> { expect("false"); false }
@@ -117,7 +121,7 @@ object JsonMini {
             pos += lit.length
         }
 
-        private fun readObject(): Map<String, Any?> {
+        private fun readObject(depth: Int): Map<String, Any?> {
             pos++ // {
             val out = LinkedHashMap<String, Any?>()
             skipWs()
@@ -130,7 +134,7 @@ object JsonMini {
                 if (atEnd() || text[pos] != ':') fail("Oczekiwano ':' po polu $key")
                 pos++
                 skipWs()
-                out[key] = readValue()
+                out[key] = readValue(depth + 1)
                 skipWs()
                 if (atEnd()) fail("Niedomknięty obiekt JSON")
                 when (text[pos]) {
@@ -141,14 +145,14 @@ object JsonMini {
             }
         }
 
-        private fun readArray(): List<Any?> {
+        private fun readArray(depth: Int): List<Any?> {
             pos++ // [
             val out = mutableListOf<Any?>()
             skipWs()
             if (!atEnd() && text[pos] == ']') { pos++; return out }
             while (true) {
                 skipWs()
-                out.add(readValue())
+                out.add(readValue(depth + 1))
                 skipWs()
                 if (atEnd()) fail("Niedomknięta tablica JSON")
                 when (text[pos]) {
@@ -197,7 +201,7 @@ object JsonMini {
                             else -> fail("Nieznana sekwencja \\$e")
                         }
                     }
-                    else -> sb.append(c)
+                    else -> if (c.code < 0x20) fail("Znak sterujący w tekście JSON") else sb.append(c)
                 }
             }
         }
@@ -205,9 +209,23 @@ object JsonMini {
         private fun readNumber(): Double {
             val start = pos
             if (!atEnd() && text[pos] == '-') pos++
-            while (!atEnd() && (text[pos].isDigit() || text[pos] in ".eE+-")) pos++
-            if (start == pos) fail("Oczekiwano wartości JSON")
-            return text.substring(start, pos).toDoubleOrNull() ?: fail("Zła liczba JSON")
+            // Część całkowita: samo 0 albo cyfra 1-9 i dalsze cyfry (bez zer wiodących).
+            if (atEnd() || !text[pos].isDigit()) fail("Oczekiwano wartości JSON")
+            if (text[pos] == '0') pos++ else while (!atEnd() && text[pos].isDigit()) pos++
+            if (!atEnd() && text[pos] == '.') {
+                pos++
+                if (atEnd() || !text[pos].isDigit()) fail("Zła liczba JSON")
+                while (!atEnd() && text[pos].isDigit()) pos++
+            }
+            if (!atEnd() && (text[pos] == 'e' || text[pos] == 'E')) {
+                pos++
+                if (!atEnd() && (text[pos] == '+' || text[pos] == '-')) pos++
+                if (atEnd() || !text[pos].isDigit()) fail("Zła liczba JSON")
+                while (!atEnd() && text[pos].isDigit()) pos++
+            }
+            val value = text.substring(start, pos).toDoubleOrNull() ?: fail("Zła liczba JSON")
+            if (!value.isFinite()) fail("Liczba JSON poza zakresem")
+            return value
         }
     }
 }

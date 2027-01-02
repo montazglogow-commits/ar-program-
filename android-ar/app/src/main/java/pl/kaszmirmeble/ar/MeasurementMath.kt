@@ -97,6 +97,25 @@ object MeasurementMath {
         return ((samples.maxOf { it[1] } - samples.minOf { it[1] }) * 1000f).roundToInt()
     }
 
+    /**
+     * Równy podział na części nie szersze niż [maxPartMm]. Suma części jest
+     * dokładnie równa [totalMm] (reszta 1 mm trafia do pierwszych części),
+     * więc podział nie gubi milimetrów jak dzielenie całkowite.
+     */
+    fun equalPartsMm(totalMm: Int, maxPartMm: Int): List<Int> {
+        if (totalMm <= 0 || maxPartMm <= 0) return emptyList()
+        val count = max(1, ceil(totalMm.toDouble() / maxPartMm).toInt())
+        val base = totalMm / count
+        val rest = totalMm % count
+        return List(count) { i -> base + if (i < rest) 1 else 0 }
+    }
+
+    private fun partsLabel(parts: List<Int>): String = when {
+        parts.isEmpty() -> "—"
+        parts.distinct().size == 1 -> "${parts.size} × ${parts.first()}mm"
+        else -> "${parts.size} × ${parts.min()}–${parts.max()}mm"
+    }
+
     fun drcSummary(wallsMm: List<Int>, depthMm: Int, isWardrobe: Boolean): String {
         if (wallsMm.isEmpty()) return "Brak ścian"
         return effectiveWallsMm(wallsMm, depthMm).mapIndexed { idx, effW ->
@@ -104,18 +123,58 @@ object MeasurementMath {
             when {
                 effW <= 0 -> "$letter: za krótka po narożniku — sprawdź pomiar"
                 isWardrobe -> {
-                    val doors = max(1, ceil(effW / 650.0).toInt())
-                    val leaf = max(1, (effW - (doors + 1) * 3) / doors)
-                    val warn = if (leaf < 300) " — wąskie skrzydło, rozważ mniej drzwi" else ""
-                    "$letter: $doors skrz. × ${leaf}mm (≤650)$warn"
+                    // Skrzydła ≤650 mm, szczeliny 3 mm także przy bokach.
+                    var doors = max(1, ceil((effW - 3) / 653.0).toInt())
+                    var leaves = equalPartsMm(effW - (doors + 1) * 3, 650)
+                    while (leaves.size > doors) { // zabezpieczenie przed zaokrągleniami
+                        doors = leaves.size
+                        leaves = equalPartsMm(effW - (doors + 1) * 3, 650)
+                    }
+                    val warn = if ((leaves.minOrNull() ?: 0) < 300) " — wąskie skrzydło, rozważ mniej drzwi" else ""
+                    "$letter: ${partsLabel(leaves)} skrz. (≤650, szczeliny 3mm)$warn"
                 }
                 else -> {
-                    val mods = max(1, ceil(effW / 600.0).toInt())
-                    val modW = effW / mods
-                    "$letter: $mods mod. × ${modW}mm (≤600, GTV)"
+                    val mods = equalPartsMm(effW, 600)
+                    "$letter: ${partsLabel(mods)} mod. (≤600, GTV)"
                 }
             }
         }.joinToString(" | ")
+    }
+
+    data class Completeness(val scorePercent: Int, val issues: List<String>) {
+        val summary: String
+            get() = if (issues.isEmpty()) "Kompletność pomiaru: $scorePercent% — wszystko sprawdzone"
+            else "Kompletność pomiaru: $scorePercent% — brakuje: " + issues.joinToString(", ")
+    }
+
+    /**
+     * Checklista przed zapisem/eksportem: co jeszcze warto domierzyć u klienta,
+     * żeby nie wracać drugi raz. To ocena kompletności, nie dokładności AR.
+     */
+    fun completeness(
+        wallsMm: List<Int>,
+        depthMm: Int,
+        anglesDeg: List<Double>,
+        hasCeiling: Boolean,
+        hasControl: Boolean,
+        curvatureCount: Int,
+        manualCount: Int,
+        stale: Boolean = false
+    ): Completeness {
+        if (wallsMm.isEmpty()) return Completeness(0, listOf("ścian"))
+        var score = 100
+        val issues = mutableListOf<String>()
+        if (effectiveWallsMm(wallsMm, depthMm).any { it <= 0 }) {
+            score -= 30; issues += "poprawnej długości ściany po narożniku"
+        }
+        if (anglesDeg.any { !it.isFinite() || it < 75.0 || it > 105.0 }) {
+            score -= 20; issues += "pewnego kąta narożnika"
+        }
+        if (stale) { score -= 20; issues += "aktualnego śledzenia (eksport z ostatniego dobrego pomiaru)" }
+        if (!hasCeiling) { score -= 15; issues += "pomiaru sufitu" }
+        if (!hasControl && manualCount == 0) { score -= 15; issues += "pomiaru kontrolnego albo korekty z miarki" }
+        if (curvatureCount == 0) { score -= 10; issues += "krzywizny ściany" }
+        return Completeness(score.coerceIn(0, 100), issues)
     }
 
     /** Orientacyjny przedział ceny — ta sama formuła w pomiarze AR i przy imporcie projektu. */

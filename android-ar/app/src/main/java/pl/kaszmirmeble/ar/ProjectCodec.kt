@@ -264,7 +264,34 @@ object ProjectCodec {
                 else -> (a * 10).roundToInt() / 10.0
             }
         }
-        val manual = manualWallsMm.filter { (idx, mm) -> idx in walls.indices && mm in 200..20000 }
+        val manual = manualWallsMm.mapValues { (idx, mm) ->
+            // Korekta ze szkicu w cm (np. A:305) przy ścianie w mm.
+            if (mm in 20..500 && walls.getOrNull(idx)?.let { it > 500 } == true) {
+                warnings.add("Korekta ściany ${'A' + idx} wyglądała na centymetry — przeliczono na ${mm * 10} mm.")
+                mm * 10
+            } else mm
+        }.filter { (idx, mm) -> idx in walls.indices && mm in 200..20000 }
+        if (walls.any { it <= 500 } && walls.any { it > 500 }) {
+            warnings.add("Ściany mają mieszane jednostki albo jedna jest bardzo krótka — sprawdź wymiary przed zapisem!")
+        }
+        if (MeasurementMath.effectiveWallsMm(walls, depth).any { it <= 0 }) {
+            warnings.add("Ściana po narożniku wychodzi zerowa/ujemna przy głębokości $depth mm — sprawdź układ i głębokość!")
+        }
+        val ceiling = when {
+            ceilingMm == null -> null
+            ceilingMm in 180..400 -> {
+                warnings.add("Sufit wyglądał na centymetry — przeliczono na ${ceilingMm * 10} mm.")
+                ceilingMm * 10
+            }
+            else -> ceilingMm
+        }
+        // Krzywizna: procent liczony z długości ściany, punkt musi leżeć na ścianie,
+        // duplikaty (ta sama ściana i pozycja) zostają raz.
+        val curvaturesFixed = curvatures
+            .filter { it.wallIndex in walls.indices && abs(it.deviationMm) <= 1000 && it.alongMm in 0..walls[it.wallIndex] }
+            .distinctBy { it.wallIndex to it.alongMm }
+            .sortedWith(compareBy({ it.wallIndex }, { it.alongMm }))
+            .map { it.copy(percent = if (walls[it.wallIndex] > 0) (it.alongMm * 100.0 / walls[it.wallIndex]).roundToInt() else 0) }
         return ImportedProject(
             name = name.trim().take(60),
             isWardrobe = isWardrobe,
@@ -276,8 +303,8 @@ object ProjectCodec {
             decorLabel = decorLabel.trim(),
             ledToken = ledToken.trim(),
             manualWallsMm = manual,
-            curvatures = curvatures.filter { it.wallIndex in walls.indices && abs(it.deviationMm) <= 1000 },
-            ceilingMm = ceilingMm?.takeIf { it in 1800..3500 },
+            curvatures = curvaturesFixed,
+            ceilingMm = ceiling?.takeIf { it in 1800..3500 },
             city = city.trim(),
             source = source.trim().ifEmpty { "import" },
             warnings = warnings
@@ -378,11 +405,22 @@ object ProjectCodec {
         return (value * factor).roundToInt()
     }
 
-    private fun parseMmList(raw: String): List<Int> =
-        raw.split(',', ';', 'x', 'X', '/').mapNotNull { parseMm(it) }
+    private fun parseMmList(raw: String): List<Int> {
+        // "305,5cm;210cm" — średnik dzieli, przecinek jest dziesiętny.
+        // Bez średnika przecinek dzieli listę ("3000,2000").
+        val parts = if (';' in raw) raw.split(';') else raw.split(',', 'x', 'X', '/')
+        return parts.mapNotNull { parseMm(it) }
+    }
 
-    private fun parseDoubleList(raw: String): List<Double> =
-        raw.split(',', ';').mapNotNull { it.trim().replace(',', '.').toDoubleOrNull() }
+    private fun parseDoubleList(raw: String): List<Double> {
+        val trimmed = raw.trim()
+        // Pojedynczy kąt po polsku: "90,5" to jedna liczba, nie lista [90, 5].
+        if (';' !in trimmed && Regex("""^-?\d+,\d+$""").matches(trimmed)) {
+            return listOf(trimmed.replace(',', '.').toDouble())
+        }
+        val parts = if (';' in trimmed) trimmed.split(';') else trimmed.split(',')
+        return parts.mapNotNull { it.trim().replace(',', '.').toDoubleOrNull() }
+    }
 
     private fun parseManual(raw: String?): Map<Int, Int> {
         if (raw.isNullOrBlank()) return emptyMap()
@@ -655,10 +693,10 @@ object ProjectCodec {
     /** Null = wpis uszkodzony/nieprawidłowy, pomijamy go (jak dotychczas). */
     fun itemFromMap(o: Map<String, Any?>): SavedMeasurement? {
         val walls = (o["wallsMm"] as? List<*>)?.mapNotNull { (it as? Number)?.toInt() } ?: emptyList()
-        if (walls.isEmpty() || walls.any { it !in 1..20000 }) return null
-        val angles = (o["anglesDeg"] as? List<*>)?.map {
-            (it as? Number)?.toDouble()?.takeIf { d -> d.isFinite() } ?: Double.NaN
-        } ?: emptyList()
+        if (walls.isEmpty() || walls.size > 3 || walls.any { it !in 1..20000 }) return null
+        val angles = ((o["anglesDeg"] as? List<*>)?.map {
+            (it as? Number)?.toDouble()?.takeIf { d -> d.isFinite() && d in 0.0..180.0 } ?: Double.NaN
+        } ?: emptyList()).take(maxOf(0, walls.size - 1))
         val rawPoints = (o["rawPointsMm"] as? List<*>)?.mapNotNull { p ->
             val arr = p as? List<*> ?: return@mapNotNull null
             if (arr.size < 3) null
@@ -667,7 +705,7 @@ object ProjectCodec {
                 (arr[1] as? Number)?.toInt() ?: 0,
                 (arr[2] as? Number)?.toInt() ?: 0
             )
-        } ?: emptyList()
+        }?.take(4) ?: emptyList()
         val manual = (o["manualWallsMm"] as? Map<*, *>)?.entries?.mapNotNull { (k, v) ->
             val idx = k.toString().toIntOrNull() ?: return@mapNotNull null
             val mm = (v as? Number)?.toInt() ?: return@mapNotNull null
