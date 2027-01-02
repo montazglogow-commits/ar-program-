@@ -118,6 +118,18 @@ object MeasurementMath {
         }.joinToString(" | ")
     }
 
+    /** Orientacyjny przedział ceny — ta sama formuła w pomiarze AR i przy imporcie projektu. */
+    fun priceRange(netMm: Int, isWardrobe: Boolean, heightMm: Int): String {
+        if (netMm <= 0) return "-- zł"
+        val mb = netMm / 1000.0
+        val baseRate = if (isWardrobe) 2400.0 else 4400.0
+        val hMult = if (heightMm >= 2800) 1.07 else 1.0
+        val est = mb * baseRate * hMult
+        val minP = (Math.round((est * 0.95) / 50.0) * 50).toInt()
+        val maxP = (Math.round((est * 1.10) / 50.0) * 50).toInt()
+        return String.format(java.util.Locale("pl", "PL"), "%,d – %,d zł", minP, maxP)
+    }
+
     fun controlVerdict(referenceMm: Int, controlMm: Int): String {
         val diff = abs(controlMm - referenceMm)
         val pct = if (referenceMm > 0) diff * 100.0 / referenceMm else 0.0

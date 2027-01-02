@@ -24,9 +24,13 @@ misc.xml
 deploymentTargetDropDown.xml
 render.experimental.xml
 
-# Keystore files
+# Keystore files - NIGDY nie commituj klucza podpisywania ani hasel.
+# Klucz zyje w GitHub Secrets (docs/PODPISYWANIE-I-WYDANIA.md).
 *.jks
 *.keystore
+*.p12
+keystore.properties
+sekrety-do-github.txt
 
 # Google Services (e.g. APIs or Firebase)
 google-services.json

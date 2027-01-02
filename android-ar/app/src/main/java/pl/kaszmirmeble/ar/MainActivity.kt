@@ -26,6 +26,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -159,12 +160,29 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     @Volatile private var lastPointsSnapshot: List<FloatArray> = emptyList()
     @Volatile private var lastErrorMs: Long = 0L
 
+    // 2.6: wysokość/głębokość spoza listy (import projektu). Wybór z listy je kasuje.
+    @Volatile private var customHeightMm: Int? = null
+    @Volatile private var customDepthMm: Int? = null
+
     @Volatile private var viewMode = 1
     @Volatile private var isWardrobe = false
     @Volatile private var heightIdx = 1
     @Volatile private var depthIdx = 2
     @Volatile private var decorIdx = 0
     @Volatile private var ledIdx = 1
+
+    // 2.6: wybór pliku projektu/kopii i zapis kopii (systemowy selektor, bez uprawnień).
+    private val openProjectFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) readTextFileAsync(uri, MAX_PROJECT_FILE_BYTES) { text -> handleImportedProjectText(text) }
+    }
+    private val openBackupFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) importBackupFromUri(uri)
+    }
+    private val createBackupFile = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) exportBackupToUri(uri)
+    }
 
     private val viewMatrix = FloatArray(16)
     private val projMatrix = FloatArray(16)
@@ -210,22 +228,39 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         furnitureRenderer.viewMode = viewMode
         furnitureRenderer.isWardrobe = isWardrobe
         furnitureRenderer.heightM = effectiveHeightMm() / 1000f
-        furnitureRenderer.depthM = depthsCm[depthIdx] / 100f
+        furnitureRenderer.depthM = effectiveDepthMm() / 1000f
         furnitureRenderer.decorIndex = decorIdx
         furnitureRenderer.ledMode = ledIdx
     }
 
     /** Wysokość zabudowy: przy pomiarze sufitu odejmujemy 30 mm luzu montażowego. */
     private fun effectiveHeightMm(): Int =
-        measuredCeilingMm?.let { minOf(it - 30, 2800).coerceAtLeast(1800) } ?: (heightsCm[heightIdx] * 10)
+        customHeightMm
+            ?: measuredCeilingMm?.let { minOf(it - 30, 2800).coerceAtLeast(1800) }
+            ?: (heightsCm[heightIdx] * 10)
 
-    private fun heightLabel(): String =
-        measuredCeilingMm?.let { "sufit $it / zabudowa ${effectiveHeightMm()} mm" }
-            ?: "${heightsCm[heightIdx]} cm"
+    /** Głębokość zabudowy: z listy albo spoza listy (import projektu). */
+    private fun effectiveDepthMm(): Int = customDepthMm ?: (depthsCm[depthIdx] * 10)
+
+    private fun heightLabel(): String = when {
+        customHeightMm != null -> "${customHeightMm} mm (import)"
+        measuredCeilingMm != null -> "sufit $measuredCeilingMm / zabudowa ${effectiveHeightMm()} mm"
+        else -> "${heightsCm[heightIdx]} cm"
+    }
+
+    private fun depthLabel(): String =
+        customDepthMm?.let { "$it mm (import)" } ?: "${depthsCm[depthIdx]} cm"
 
     private fun refreshHeightButton() {
-        btnHeight.text = measuredCeilingMm?.let { "W: ${effectiveHeightMm() / 10}*" }
-            ?: "W: ${heightsCm[heightIdx]}"
+        btnHeight.text = when {
+            customHeightMm != null -> "W: ${customHeightMm!! / 10}*"
+            measuredCeilingMm != null -> "W: ${effectiveHeightMm() / 10}*"
+            else -> "W: ${heightsCm[heightIdx]}"
+        }
+    }
+
+    private fun refreshDepthButton() {
+        btnDepth.text = customDepthMm?.let { "Gł: ${it / 10}*" } ?: "Gł: ${depthsCm[depthIdx]}"
     }
 
     private fun refreshModeButtons() {
@@ -260,6 +295,9 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                     .setPositiveButton("Wyczyść") { _, _ ->
                         manualWallsMm.clear()
                         measuredCeilingMm = null
+                        customHeightMm = null
+                        customDepthMm = null
+                        refreshDepthButton()
                         heightStage = 0
                         controlSummary = ""
                         curvatureSnapshot = emptyList()
@@ -308,7 +346,8 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
 
         btnDepth.setOnClickListener {
             depthIdx = (depthIdx + 1) % depthsCm.size
-            btnDepth.text = "Gł: ${depthsCm[depthIdx]}"
+            customDepthMm = null
+            refreshDepthButton()
             syncRendererConfig()
             updateMeasurementUi(lastPointsSnapshot)
         }
@@ -378,6 +417,8 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private fun resetMeasurementState() {
         manualWallsMm.clear()
         measuredCeilingMm = null
+        customHeightMm = null
+        customDepthMm = null
         heightStage = 0
         captureMode = CaptureMode.LAYOUT
         controlSummary = ""
@@ -395,6 +436,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         lastPointsSnapshot = emptyList()
         resetMeasurementState()
         refreshHeightButton()
+        refreshDepthButton()
         refreshModeButtons()
         syncRendererConfig()
     }
@@ -1175,12 +1217,12 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
 
     private fun angleInfoText(angles: List<Double>): String {
         if (angles.isEmpty()) return ""
-        val depthMm = depthsCm[depthIdx] * 10
+        val depthMm = effectiveDepthMm()
         val parts = angles.filter { it.isFinite() }.map { deg ->
             val dev = countertopDeviationMm(deg, depthMm)
             val note = when {
                 deg < 75.0 || deg > 105.0 -> "kąt wygląda błędnie — sprawdź punkty narożnika"
-                dev > 4 -> "szczelina blatu (${depthsCm[depthIdx]} cm): ~$dev mm — docinać pod kątem"
+                dev > 4 -> "szczelina blatu (${depthLabel()}): ~$dev mm — docinać pod kątem"
                 dev < -4 -> "zakładka/docinka blatu: ~${abs(dev)} mm — docinać pod kątem"
                 else -> "odchyłka blatu: ~$dev mm — praktycznie prosto"
             }
@@ -1191,23 +1233,15 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
 
     private fun computeMetrics(pts: List<FloatArray>, applyManual: Boolean = true): Triple<List<Int>, Int, List<Double>> {
         val walls = MeasurementMath.wallsMm(pts, if (applyManual) manualWallsMm else emptyMap())
-        val netMm = MeasurementMath.netMm(walls, depthsCm[depthIdx] * 10)
+        val netMm = MeasurementMath.netMm(walls, effectiveDepthMm())
         return Triple(walls, netMm, MeasurementMath.anglesDeg(pts))
     }
 
     private fun calcDrcSummary(wallsMm: List<Int>): String =
-        MeasurementMath.drcSummary(wallsMm, depthsCm[depthIdx] * 10, isWardrobe)
+        MeasurementMath.drcSummary(wallsMm, effectiveDepthMm(), isWardrobe)
 
-    private fun calcPriceRange(netMm: Int): String {
-        if (netMm <= 0) return "-- zł"
-        val mb = netMm / 1000.0
-        val baseRate = if (isWardrobe) 2400.0 else 4400.0
-        val hMult = if (effectiveHeightMm() >= 2800) 1.07 else 1.0
-        val est = mb * baseRate * hMult
-        val minP = (Math.round((est * 0.95) / 50.0) * 50).toInt()
-        val maxP = (Math.round((est * 1.10) / 50.0) * 50).toInt()
-        return String.format(Locale("pl", "PL"), "%,d – %,d zł", minP, maxP)
-    }
+    private fun calcPriceRange(netMm: Int): String =
+        MeasurementMath.priceRange(netMm, isWardrobe, effectiveHeightMm())
 
     private fun layoutCode(wallCount: Int): String = when (wallCount) {
         0, 1 -> "I"
@@ -1235,31 +1269,26 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val (walls, netMm, angles) = computeMetrics(pts)
         val layout = layoutCode(walls.size)
         val kindLabel = if (isWardrobe) "Szafa" else "Kuchnia"
-        val kindToken = if (isWardrobe) "szafa" else "kuchnia"
         val hMm = effectiveHeightMm()
-        val dMm = depthsCm[depthIdx] * 10
+        val dMm = effectiveDepthMm()
         val dec = decors[decorIdx]
         val drc = calcDrcSummary(walls)
         val price = calcPriceRange(netMm)
-        val wPart = walls.mapIndexed { i, w -> "w${('A' + i)}=$w" }.joinToString("|")
-        val angPart = if (angles.isNotEmpty()) {
-            val angVals = angles.filter { it.isFinite() }.joinToString(",") { String.format(Locale.US, "%.1f", it) }
-            val gapVals = angles.filter { it.isFinite() }.joinToString(",") { abs(countertopDeviationMm(it, dMm)).toString() }
-            val devVals = angles.filter { it.isFinite() }.joinToString(",") { countertopDeviationMm(it, dMm).toString() }
-            "|ang=$angVals|gap=$gapVals|odch=$devVals"
-        } else ""
-        val manualPart = if (manualWallsMm.isNotEmpty()) {
-            "|korekt=" + manualWallsMm.entries.sortedBy { it.key }
-                .joinToString(",") { "${('A' + it.key)}:${it.value}" }
-        } else ""
-        val curvPart = if (curvatureSnapshot.isNotEmpty()) {
-            "|krzyw=" + curvatureSnapshot.joinToString(",") {
-                "${('A' + it.wallIndex)}:${it.deviationMm}@${it.alongMm}"
-            }
-        } else ""
-        val ceilingPart = measuredCeilingMm?.let { "|sufit=$it|hsrc=ar" } ?: "|hsrc=lista"
         val src = "ar_apk_v" + BuildConfig.VERSION_NAME.replace(".", "")
-        val token = "KM1|src=$src|typ=$kindToken|uklad=$layout|$wPart|net=$netMm|h=$hMm|d=$dMm|decor=${dec.code}|led=${ledTokens[ledIdx]}$angPart$manualPart$curvPart$ceilingPart"
+        val token = ProjectCodec.buildToken(
+            source = src,
+            isWardrobe = isWardrobe,
+            wallsMm = walls,
+            netMm = netMm,
+            heightMm = hMm,
+            depthMm = dMm,
+            decorCode = dec.code,
+            ledToken = ledTokens[ledIdx],
+            anglesDeg = angles,
+            manualWallsMm = manualWallsMm,
+            curvatures = curvatureSnapshot,
+            ceilingMm = measuredCeilingMm
+        )
         val origin = pts.first()
         val rawPoints = pts.map { point ->
             listOf(
@@ -1302,7 +1331,9 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             depthIdx = depthIdx,
             decorIdx = decorIdx,
             ledIdx = ledIdx,
-            interiorSign = furnitureRenderer.interiorSign()
+            interiorSign = furnitureRenderer.interiorSign(),
+            customHeightMm = customHeightMm,
+            customDepthMm = customDepthMm
         )
     }
 
@@ -1313,7 +1344,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val layout = layoutCode(walls.size)
         val dec = decors[decorIdx]
         val manualNote = if (manualWallsMm.isNotEmpty()) " · * z miarki" else ""
-        val infoLine = "W: ${heightLabel()} · Gł: ${depthsCm[depthIdx]} cm · ${dec.label} (${dec.code}) · ${ledLabels[ledIdx]}$manualNote"
+        val infoLine = "W: ${heightLabel()} · Gł: ${depthLabel()} · ${dec.label} (${dec.code}) · ${ledLabels[ledIdx]}$manualNote"
 
         runOnUiThread {
             if (walls.isEmpty()) {
@@ -1400,6 +1431,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         options.add("Zmierz wysokość AR (podłoga → sufit)")
         heightsCm.forEach { options.add("$it cm (z listy)") }
         if (measuredCeilingMm != null) options.add("Usuń zmierzony sufit (${measuredCeilingMm} mm)")
+        if (customHeightMm != null) options.add("Usuń wysokość z importu (${customHeightMm} mm)")
         if (heightStage > 0) options.add("Anuluj pomiar wysokości")
         AlertDialog.Builder(this)
             .setTitle("Wysokość zabudowy — teraz: ${heightLabel()}")
@@ -1409,12 +1441,20 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                     which in 1..heightsCm.size -> {
                         heightIdx = which - 1
                         measuredCeilingMm = null
+                        customHeightMm = null
                         heightStage = 0
                         captureMode = CaptureMode.LAYOUT
                         refreshModeButtons()
                         refreshHeightButton()
                         syncRendererConfig()
                         updateMeasurementUi(lastPointsSnapshot)
+                    }
+                    options[which].startsWith("Usuń wysokość z importu") -> {
+                        customHeightMm = null
+                        refreshHeightButton()
+                        syncRendererConfig()
+                        updateMeasurementUi(lastPointsSnapshot)
+                        Toast.makeText(this, "Wysokość wraca do listy: ${heightsCm[heightIdx]} cm", Toast.LENGTH_SHORT).show()
                     }
                     options[which].startsWith("Usuń zmierzony sufit") -> {
                         measuredCeilingMm = null
@@ -1439,6 +1479,8 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     }
 
     private fun startHeightMeasurement() {
+        customHeightMm = null
+        refreshHeightButton()
         cancelCollectRequested.set(true)
         clearControlRequested.set(true)
         captureMode = CaptureMode.HEIGHT
@@ -1464,21 +1506,266 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val items = projectStore.loadAll()
         val labels = ArrayList<String>()
         labels.add("+ Zapisz bieżący pomiar w folderze")
+        labels.add("Importuj projekt (KM1 / JSON)…")
+        labels.add("Eksportuj kopię zapasową folderów…")
+        labels.add("Importuj kopię zapasową folderów…")
         for (it in items) {
             labels.add("${it.name} · ${it.date} (${it.priceRange})")
         }
         AlertDialog.Builder(this)
             .setTitle("Foldery pomiarów (${items.size})")
             .setItems(labels.toTypedArray()) { _, which ->
-                if (which == 0) {
-                    saveCurrentMeasurementDialog()
-                } else {
-                    showSavedMeasurementDialog(items[which - 1])
+                when (which) {
+                    0 -> saveCurrentMeasurementDialog()
+                    1 -> showImportProjectDialog()
+                    2 -> startExportBackup()
+                    3 -> openBackupFile.launch(arrayOf("*/*"))
+                    else -> showSavedMeasurementDialog(items[which - 4])
                 }
             }
             .setNegativeButton("Zamknij", null)
             .show()
     }
+
+    // ------------------------------------------ import projektu i kopia (2.6)
+
+    private fun showImportProjectDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("Importuj projekt")
+            .setMessage("Wczytaj wymiary z konfiguratora lub szkicu: token KM1| albo JSON. Projekt otworzy się do edycji (Miarka, PDF, WhatsApp) i będzie można zapisać go w folderach.")
+            .setItems(arrayOf("Wklej KM1 / JSON ze schowka", "Wybierz plik (.json / .txt)", "Wpisz / wklej ręcznie")) { _, which ->
+                when (which) {
+                    0 -> {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val text = cm.primaryClip?.takeIf { it.itemCount > 0 }
+                            ?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+                        if (text.isBlank()) {
+                            Toast.makeText(this, "Schowek jest pusty — najpierw skopiuj token KM1| albo JSON", Toast.LENGTH_LONG).show()
+                        } else {
+                            handleImportedProjectText(text)
+                        }
+                    }
+                    1 -> openProjectFile.launch(arrayOf("*/*"))
+                    2 -> showPasteProjectDialog()
+                }
+            }
+            .setNegativeButton("Anuluj", null)
+            .show()
+    }
+
+    private fun showPasteProjectDialog() {
+        val input = EditText(this).apply {
+            hint = "KM1|typ=kuchnia|wA=3000|wB=2000|h=2600|d=600|…  albo  {\"scianyMm\":[3000,2000]}"
+            minLines = 4
+            gravity = android.view.Gravity.TOP
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Wklej projekt (KM1 / JSON)")
+            .setView(input)
+            .setPositiveButton("Wczytaj") { _, _ -> handleImportedProjectText(input.text.toString()) }
+            .setNegativeButton("Anuluj", null)
+            .show()
+    }
+
+    private fun handleImportedProjectText(text: String) {
+        val project = try {
+            ProjectCodec.parseProject(text)
+        } catch (e: ProjectCodec.ImportException) {
+            AlertDialog.Builder(this)
+                .setTitle("Nie udało się wczytać projektu")
+                .setMessage(e.message)
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        val snap = buildImportedMeasurement(project)
+        AlertDialog.Builder(this)
+            .setTitle("Projekt wczytany: ${snap.name}")
+            .setMessage(project.summary() + "\n\nNetto: ${snap.netMm} mm | ${snap.drcSummary}\nOrientacyjnie: ${snap.priceRange}")
+            .setPositiveButton("Wczytaj do edycji") { _, _ -> loadMeasurement(snap) }
+            .setNeutralButton("Zapisz w folderach") { _, _ ->
+                if (projectStore.save(snap)) {
+                    Toast.makeText(this, "Zapisano w folderach: ${snap.name}", Toast.LENGTH_LONG).show()
+                    loadMeasurement(snap)
+                } else {
+                    Toast.makeText(this, "Błąd zapisu folderu", Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNegativeButton("Anuluj", null)
+            .show()
+    }
+
+    /** Zamienia zaimportowany projekt na folder pomiaru (jak snapshot z AR, ale bez zdjęcia). */
+    private fun buildImportedMeasurement(project: ProjectCodec.ImportedProject): SavedMeasurement {
+        val netMm = MeasurementMath.netMm(project.wallsMm, project.depthMm)
+        val decorIdxFound = decors.indexOfFirst {
+            it.code.equals(project.decorCode, ignoreCase = true) ||
+                (project.decorLabel.isNotBlank() && it.label.equals(project.decorLabel, ignoreCase = true))
+        }
+        val dec = if (decorIdxFound >= 0) decors[decorIdxFound] else decors[decorIdx]
+        val ledIdxFound = when (project.ledToken.lowercase()) {
+            "brak", "none", "bez", "0" -> 0
+            "3000k", "3k", "3000" -> 1
+            "4000k", "4k", "4000" -> 2
+            else -> ledLabels.indexOfFirst { it.equals(project.ledToken, ignoreCase = true) }
+        }
+        val led = if (ledIdxFound >= 0) ledIdxFound else ledIdx
+        val kindLabel = if (project.isWardrobe) "Szafa" else "Kuchnia"
+        val name = project.name.ifBlank {
+            val cityPart = if (project.city.isNotBlank()) " ${project.city}" else ""
+            "Import$cityPart $kindLabel ${project.layout} (${netMm}mm)"
+        }
+        val src = project.source.replace(Regex("[^A-Za-z0-9_.-]"), "_").take(40).ifBlank { "import" }
+        return SavedMeasurement(
+            id = "m_${System.currentTimeMillis()}",
+            date = ProjectStore.nowStamp(),
+            name = name,
+            kind = kindLabel,
+            layout = project.layout,
+            wallsMm = project.wallsMm,
+            netMm = netMm,
+            anglesDeg = project.anglesDeg,
+            heightMm = project.heightMm,
+            depthMm = project.depthMm,
+            decorLabel = dec.label,
+            decorCode = dec.code,
+            ledLabel = ledLabels[led],
+            drcSummary = MeasurementMath.drcSummary(project.wallsMm, project.depthMm, project.isWardrobe),
+            priceRange = MeasurementMath.priceRange(netMm, project.isWardrobe, project.heightMm),
+            token = ProjectCodec.buildToken(
+                source = src,
+                isWardrobe = project.isWardrobe,
+                wallsMm = project.wallsMm,
+                netMm = netMm,
+                heightMm = project.heightMm,
+                depthMm = project.depthMm,
+                decorCode = dec.code,
+                ledToken = ledTokens[led],
+                anglesDeg = project.anglesDeg,
+                manualWallsMm = project.manualWallsMm,
+                curvatures = project.curvatures,
+                ceilingMm = project.ceilingMm
+            ),
+            rawPointsMm = ProjectCodec.pointsFromWallsAngles(project.wallsMm, project.anglesDeg),
+            manualWallsMm = project.manualWallsMm,
+            curvatures = project.curvatures,
+            controlSummary = "Import projektu (${project.source})" +
+                if (project.city.isNotBlank()) ", ${project.city}" else "",
+            ceilingMm = project.ceilingMm,
+            photoPath = "",
+            isWardrobe = project.isWardrobe,
+            heightIdx = heightsCm.indexOf(project.heightMm / 10).takeIf { project.heightMm % 10 == 0 } ?: -1,
+            depthIdx = depthsCm.indexOf(project.depthMm / 10).takeIf { project.depthMm % 10 == 0 } ?: -1,
+            decorIdx = if (decorIdxFound >= 0) decorIdxFound else decorIdx,
+            ledIdx = led,
+            interiorSign = 0,
+            customHeightMm = project.heightMm.takeIf { it !in heightsCm.map { cm -> cm * 10 } && project.ceilingMm == null },
+            customDepthMm = project.depthMm.takeIf { it !in depthsCm.map { cm -> cm * 10 } }
+        )
+    }
+
+    private fun startExportBackup() {
+        val count = projectStore.loadAll().size
+        if (count == 0) {
+            Toast.makeText(this, "Brak folderów do eksportu", Toast.LENGTH_LONG).show()
+            return
+        }
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", Locale.getDefault()).format(java.util.Date())
+        createBackupFile.launch("kaszmir-ar-kopia-$stamp.json")
+    }
+
+    private fun exportBackupToUri(uri: Uri) {
+        Toast.makeText(this, "Przygotowuję kopię zapasową…", Toast.LENGTH_SHORT).show()
+        Thread {
+            try {
+                val result = projectStore.exportBackup()
+                val out = contentResolver.openOutputStream(uri, "wt")
+                    ?: throw IllegalStateException("Nie można otworzyć pliku do zapisu")
+                out.use { it.write(result.json.toByteArray(Charsets.UTF_8)) }
+                runOnUiThread {
+                    val photoNote = when {
+                        result.photosSkipped > 0 -> " Zdjęć w kopii: ${result.photosIncluded}, pominiętych: ${result.photosSkipped}."
+                        result.photosIncluded > 0 -> " Zdjęć w kopii: ${result.photosIncluded}."
+                        else -> ""
+                    }
+                    Toast.makeText(
+                        this,
+                        "Zapisano kopię: ${result.folderCount} folderów.$photoNote Trzymaj plik poza telefonem (np. Dysk Google).",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Błąd eksportu kopii: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun importBackupFromUri(uri: Uri) {
+        readTextFileAsync(uri, MAX_BACKUP_FILE_BYTES) { text ->
+            Thread {
+                try {
+                    val result = projectStore.importBackup(text)
+                    runOnUiThread {
+                        val limitNote = if (result.droppedOverLimit > 0)
+                            " UWAGA: ${result.droppedOverLimit} folderów nie zmieściło się w limicie 100." else ""
+                        AlertDialog.Builder(this)
+                            .setTitle("Kopia wczytana")
+                            .setMessage(
+                                "Dodano folderów: ${result.added}. Pominięto duplikatów: ${result.skippedDuplicates}. " +
+                                    "Razem w folderach: ${result.totalAfter}.$limitNote"
+                            )
+                            .setPositiveButton("Pokaż foldery") { _, _ -> openFoldersDialog() }
+                            .setNegativeButton("Zamknij", null)
+                            .show()
+                    }
+                } catch (e: ProjectCodec.ImportException) {
+                    runOnUiThread {
+                        AlertDialog.Builder(this)
+                            .setTitle("Nie udało się wczytać kopii")
+                            .setMessage(e.message)
+                            .setPositiveButton("OK", null)
+                            .show()
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        Toast.makeText(this, "Błąd importu kopii: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }.start()
+        }
+    }
+
+    /** Czyta plik tekstowy z selektora (limit rozmiaru), wynik na wątku UI. */
+    private fun readTextFileAsync(uri: Uri, maxBytes: Long, onText: (String) -> Unit) {
+        Thread {
+            try {
+                val input = contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("Nie można otworzyć pliku")
+                val bytes = input.use { stream ->
+                    val buffer = java.io.ByteArrayOutputStream()
+                    val chunk = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = stream.read(chunk)
+                        if (read < 0) break
+                        buffer.write(chunk, 0, read)
+                        if (buffer.size() > maxBytes) {
+                            throw IllegalStateException("Plik jest za duży (limit ${maxBytes / (1024 * 1024)} MB)")
+                        }
+                    }
+                    buffer.toByteArray()
+                }
+                val text = String(bytes, Charsets.UTF_8)
+                runOnUiThread { onText(text) }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Błąd odczytu pliku: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+
 
     private fun saveCurrentMeasurementDialog() {
         val snap = buildSnapshotOrWarn("Postaw min. 2 punkty, aby zapisać pomiar.") ?: return
@@ -1612,13 +1899,17 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         if (sel.ledIdx in ledLabels.indices) ledIdx = sel.ledIdx
         else ledIdx = ledLabels.indexOf(sel.ledLabel).takeIf { it >= 0 } ?: ledIdx
         measuredCeilingMm = sel.ceilingMm
+        customHeightMm = sel.customHeightMm
+            ?: sel.heightMm.takeIf { sel.ceilingMm == null && it !in heightsCm.map { cm -> cm * 10 } }
+        customDepthMm = sel.customDepthMm
+            ?: sel.depthMm.takeIf { it !in depthsCm.map { cm -> cm * 10 } }
         manualWallsMm.clear()
         manualWallsMm.putAll(sel.manualWallsMm)
         curvatureSnapshot = sel.curvatures
         controlSummary = sel.controlSummary
         lastPointsSnapshot = pts
         btnKind.text = if (isWardrobe) "Szafa" else "Kuchnia"
-        btnDepth.text = "Gł: ${depthsCm[depthIdx]}"
+        refreshDepthButton()
         btnDecor.text = decors[decorIdx].label
         btnLed.text = ledLabels[ledIdx]
         refreshHeightButton()
@@ -1742,5 +2033,10 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         } catch (e: Exception) {
             "Błąd zapisu zdjęcia: ${e.message}"
         }
+    }
+
+    private companion object {
+        const val MAX_PROJECT_FILE_BYTES = 2L * 1024 * 1024
+        const val MAX_BACKUP_FILE_BYTES = 64L * 1024 * 1024
     }
 }

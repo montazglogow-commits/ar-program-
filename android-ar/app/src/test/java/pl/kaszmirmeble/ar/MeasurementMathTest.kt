@@ -46,4 +46,13 @@ class MeasurementMathTest {
         assertTrue(MeasurementMath.controlVerdict(3000, 3005).startsWith("zgodny"))
         assertTrue(MeasurementMath.controlVerdict(3000, 3100).startsWith("DUŻY"))
     }
+
+    @Test fun priceRange() {
+        // 4,4 mb kuchni: 4.4*4400=19360; -5% / +10%, zaokrąglenie do 50 zł.
+        assertTrue(MeasurementMath.priceRange(4400, isWardrobe = false, heightMm = 2600).contains("zł"))
+        assertEquals("-- zł", MeasurementMath.priceRange(0, isWardrobe = false, heightMm = 2600))
+        val tall = MeasurementMath.priceRange(4400, isWardrobe = false, heightMm = 2800)
+        val normal = MeasurementMath.priceRange(4400, isWardrobe = false, heightMm = 2600)
+        assertTrue(tall != normal)
+    }
 }

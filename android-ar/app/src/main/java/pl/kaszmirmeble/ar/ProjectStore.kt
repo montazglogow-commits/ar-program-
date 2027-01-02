@@ -1,8 +1,7 @@
 package pl.kaszmirmeble.ar
 
 import android.content.Context
-import org.json.JSONArray
-import org.json.JSONObject
+import android.util.Base64
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -45,7 +44,10 @@ data class SavedMeasurement(
     val depthIdx: Int = -1,
     val decorIdx: Int = -1,
     val ledIdx: Int = -1,
-    val interiorSign: Int = 0
+    val interiorSign: Int = 0,
+    // 2.6: wysokość/głębokość spoza listy (np. z importu projektu) — pola addytywne.
+    val customHeightMm: Int? = null,
+    val customDepthMm: Int? = null
 )
 
 class ProjectStore(context: Context) {
@@ -54,84 +56,18 @@ class ProjectStore(context: Context) {
 
     fun loadAll(): MutableList<SavedMeasurement> {
         val raw = prefs.getString("items", "[]") ?: "[]"
-        val arr = try {
-            JSONArray(raw)
+        val parsed = try {
+            JsonMini.parse(raw)
         } catch (_: Exception) {
             // Uszkodzony JSON: zachowaj surową kopię, zanim cokolwiek go nadpisze.
             prefs.edit().putString("items_backup_${System.currentTimeMillis()}", raw).commit()
-            JSONArray()
+            emptyList<Any?>()
         }
         val out = mutableListOf<SavedMeasurement>()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val walls = mutableListOf<Int>()
-            val wArr = o.optJSONArray("wallsMm") ?: JSONArray()
-            for (j in 0 until wArr.length()) walls.add(wArr.optInt(j))
-            val angles = mutableListOf<Double>()
-            val aArr = o.optJSONArray("anglesDeg") ?: JSONArray()
-            for (j in 0 until aArr.length()) angles.add(aArr.optDouble(j))
-
-            val rawPoints = mutableListOf<List<Int>>()
-            val pArr = o.optJSONArray("rawPointsMm") ?: JSONArray()
-            for (j in 0 until pArr.length()) {
-                val p = pArr.optJSONArray(j) ?: continue
-                if (p.length() >= 3) rawPoints.add(listOf(p.optInt(0), p.optInt(1), p.optInt(2)))
-            }
-            val manual = mutableMapOf<Int, Int>()
-            val mObj = o.optJSONObject("manualWallsMm")
-            if (mObj != null) {
-                val keys = mObj.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    k.toIntOrNull()?.let { manual[it] = mObj.optInt(k) }
-                }
-            }
-            val curvatures = mutableListOf<CurvatureMeasurement>()
-            val cArr = o.optJSONArray("curvatures") ?: JSONArray()
-            for (j in 0 until cArr.length()) {
-                val c = cArr.optJSONObject(j) ?: continue
-                curvatures.add(
-                    CurvatureMeasurement(
-                        wallIndex = c.optInt("wallIndex"),
-                        deviationMm = c.optInt("deviationMm"),
-                        alongMm = c.optInt("alongMm"),
-                        percent = c.optInt("percent")
-                    )
-                )
-            }
-            if (walls.any { it !in 1..20000 }) continue
-            out.add(
-                SavedMeasurement(
-                    id = o.optString("id"),
-                    date = o.optString("date"),
-                    name = o.optString("name"),
-                    kind = o.optString("kind"),
-                    layout = o.optString("layout"),
-                    wallsMm = walls,
-                    netMm = o.optInt("netMm"),
-                    anglesDeg = angles.map { if (it.isFinite()) it else Double.NaN },
-                    heightMm = o.optInt("heightMm", 2600),
-                    depthMm = o.optInt("depthMm", 600),
-                    decorLabel = o.optString("decorLabel"),
-                    decorCode = o.optString("decorCode"),
-                    ledLabel = o.optString("ledLabel"),
-                    drcSummary = o.optString("drcSummary"),
-                    priceRange = o.optString("priceRange"),
-                    token = o.optString("token"),
-                    rawPointsMm = rawPoints,
-                    manualWallsMm = manual,
-                    curvatures = curvatures.filter { it.wallIndex in 0..2 && kotlin.math.abs(it.deviationMm) <= 1000 },
-                    controlSummary = o.optString("controlSummary"),
-                    ceilingMm = if (o.has("ceilingMm") && !o.isNull("ceilingMm")) o.optInt("ceilingMm").takeIf { it in 1800..3500 } else null,
-                    photoPath = o.optString("photoPath"),
-                    isWardrobe = o.optBoolean("isWardrobe", o.optString("kind") == "Szafa"),
-                    heightIdx = o.optInt("heightIdx", -1),
-                    depthIdx = o.optInt("depthIdx", -1),
-                    decorIdx = o.optInt("decorIdx", -1),
-                    ledIdx = o.optInt("ledIdx", -1),
-                    interiorSign = o.optInt("interiorSign", 0).coerceIn(-1, 1)
-                )
-            )
+        for (entry in (parsed as? List<*>) ?: emptyList<Any?>()) {
+            val map = entry as? Map<*, *> ?: continue
+            @Suppress("UNCHECKED_CAST")
+            ProjectCodec.itemFromMap(map as Map<String, Any?>)?.let { out.add(it) }
         }
         return out
     }
@@ -165,6 +101,97 @@ class ProjectStore(context: Context) {
         return ok
     }
 
+    // ------------------------------------------------- kopia zapasowa (2.6)
+
+    data class ExportResult(val json: String, val folderCount: Int, val photosIncluded: Int, val photosSkipped: Int)
+
+    data class ImportBackupResult(
+        val added: Int,
+        val skippedDuplicates: Int,
+        val droppedOverLimit: Int,
+        val totalAfter: Int,
+        val exportedAt: String
+    )
+
+    /**
+     * Eksport wszystkich folderów do jednego pliku JSON (ze zdjęciami w base64,
+     * o ile plik zdjęcia istnieje i nie jest za duży). Wołać poza wątkiem UI.
+     */
+    fun exportBackup(): ExportResult {
+        val items = loadAll()
+        val photos = mutableMapOf<String, String>()
+        var skipped = 0
+        for (item in items) {
+            if (item.photoPath.isBlank()) continue
+            val file = File(item.photoPath)
+            if (!file.isFile || file.length() > MAX_PHOTO_BYTES) {
+                skipped++
+                continue
+            }
+            try {
+                photos[item.id] = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+            } catch (_: Exception) {
+                skipped++
+            }
+        }
+        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())
+        return ExportResult(
+            json = ProjectCodec.exportBackupJson(items, stamp, photos),
+            folderCount = items.size,
+            photosIncluded = photos.size,
+            photosSkipped = skipped
+        )
+    }
+
+    /**
+     * Import kopii: dokłada brakujące foldery, niczego nie kasuje.
+     * Duplikaty (ten sam folder) są pomijane. Wołać poza wątkiem UI.
+     * Rzuca ProjectCodec.ImportException z polskim komunikatem przy złym pliku.
+     */
+    fun importBackup(text: String): ImportBackupResult {
+        val backup = ProjectCodec.parseBackup(text)
+        val existing = loadAll()
+        var counter = 0
+        val merge = ProjectCodec.mergeBackup(existing, backup.items) {
+            "m_${System.currentTimeMillis()}_${counter++}"
+        }
+        // Zdjęcia z kopii zapisujemy jako pliki folderów (też po zmianie id).
+        val photoDir = File(appContext.filesDir, "photos").apply { mkdirs() }
+        val withPhotos = merge.merged.map { item ->
+            val originalId = merge.remappedIds.entries.firstOrNull { it.value == item.id }?.key ?: item.id
+            val base64 = backup.photoBase64ById[originalId]
+            if (base64 == null || item.photoPath.isNotBlank()) {
+                item
+            } else {
+                try {
+                    val bytes = Base64.decode(base64, Base64.DEFAULT)
+                    if (bytes.size > MAX_PHOTO_BYTES) {
+                        item
+                    } else {
+                        val dest = File(photoDir, "${item.id}.jpg")
+                        dest.writeBytes(bytes)
+                        item.copy(photoPath = dest.absolutePath)
+                    }
+                } catch (_: Exception) {
+                    item
+                }
+            }
+        }
+        val kept = withPhotos.take(MAX_ITEMS)
+        val dropped = withPhotos.drop(MAX_ITEMS)
+        if (!persist(kept)) {
+            throw ProjectCodec.ImportException("Nie udało się zapisać folderów po imporcie kopii — spróbuj jeszcze raz.")
+        }
+        dropped.forEach { deletePhotoFile(it.photoPath) }
+        return ImportBackupResult(
+            added = merge.added.count { added -> kept.any { it.id == added.id } },
+            skippedDuplicates = merge.skippedDuplicates,
+            droppedOverLimit = dropped.size,
+            totalAfter = kept.size,
+            exportedAt = backup.exportedAt
+        )
+    }
+
     private fun deletePhotoFile(path: String) {
         if (path.isBlank()) return
         try {
@@ -175,53 +202,13 @@ class ProjectStore(context: Context) {
     }
 
     private fun persist(list: List<SavedMeasurement>): Boolean {
-        val arr = JSONArray()
-        for (it in list) {
-            val o = JSONObject()
-            o.put("id", it.id)
-            o.put("date", it.date)
-            o.put("name", it.name)
-            o.put("kind", it.kind)
-            o.put("layout", it.layout)
-            o.put("wallsMm", JSONArray(it.wallsMm))
-            o.put("netMm", it.netMm)
-            o.put("anglesDeg", JSONArray(it.anglesDeg))
-            o.put("heightMm", it.heightMm)
-            o.put("depthMm", it.depthMm)
-            o.put("decorLabel", it.decorLabel)
-            o.put("decorCode", it.decorCode)
-            o.put("ledLabel", it.ledLabel)
-            o.put("drcSummary", it.drcSummary)
-            o.put("priceRange", it.priceRange)
-            o.put("token", it.token)
-            o.put("rawPointsMm", JSONArray(it.rawPointsMm.map { p -> JSONArray(p) }))
-            val manual = JSONObject()
-            it.manualWallsMm.forEach { (k, v) -> manual.put(k.toString(), v) }
-            o.put("manualWallsMm", manual)
-            o.put("curvatures", JSONArray(it.curvatures.map { c ->
-                JSONObject()
-                    .put("wallIndex", c.wallIndex)
-                    .put("deviationMm", c.deviationMm)
-                    .put("alongMm", c.alongMm)
-                    .put("percent", c.percent)
-            }))
-            o.put("controlSummary", it.controlSummary)
-            if (it.ceilingMm != null) o.put("ceilingMm", it.ceilingMm)
-            o.put("photoPath", it.photoPath)
-            o.put("isWardrobe", it.isWardrobe)
-            o.put("heightIdx", it.heightIdx)
-            o.put("depthIdx", it.depthIdx)
-            o.put("decorIdx", it.decorIdx)
-            o.put("ledIdx", it.ledIdx)
-            o.put("interiorSign", it.interiorSign)
-            arr.put(o)
-        }
         // commit(), nie apply(): zapis folderu ma przetrwać ubicie procesu.
-        return prefs.edit().putString("items", arr.toString()).commit()
+        return prefs.edit().putString("items", ProjectCodec.itemsToJson(list)).commit()
     }
 
     companion object {
         private const val MAX_ITEMS = 100
+        private const val MAX_PHOTO_BYTES = 4 * 1024 * 1024
         fun nowStamp(): String = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())
     }
 }
