@@ -28,6 +28,9 @@ class BackgroundRenderer {
 
     fun createOnGlThread() {
         texCoordsReady = false
+        if (textureId != -1) GLES20.glDeleteTextures(1, intArrayOf(textureId), 0)
+        if (program != 0) GLES20.glDeleteProgram(program)
+        program = 0
         val textures = IntArray(1)
         GLES20.glGenTextures(1, textures, 0)
         textureId = textures[0]
@@ -38,18 +41,28 @@ class BackgroundRenderer {
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         val vShader = compileShader(GLES20.GL_VERTEX_SHADER, VERTEX_SHADER)
         val fShader = compileShader(GLES20.GL_FRAGMENT_SHADER, FRAGMENT_SHADER)
-        program = GLES20.glCreateProgram().also {
-            GLES20.glAttachShader(it, vShader)
-            GLES20.glAttachShader(it, fShader)
-            GLES20.glLinkProgram(it)
+        if (vShader == 0 || fShader == 0) return
+        val created = GLES20.glCreateProgram()
+        GLES20.glAttachShader(created, vShader)
+        GLES20.glAttachShader(created, fShader)
+        GLES20.glLinkProgram(created)
+        val status = IntArray(1)
+        GLES20.glGetProgramiv(created, GLES20.GL_LINK_STATUS, status, 0)
+        GLES20.glDeleteShader(vShader)
+        GLES20.glDeleteShader(fShader)
+        if (status[0] == 0) {
+            Log.e("KaszmirAR", "Background program link error: ${GLES20.glGetProgramInfoLog(created)}")
+            GLES20.glDeleteProgram(created)
+            return
         }
+        program = created
         positionAttrib = GLES20.glGetAttribLocation(program, "a_Position")
         texCoordAttrib = GLES20.glGetAttribLocation(program, "a_TexCoord")
         texUniform = GLES20.glGetUniformLocation(program, "sTexture")
     }
 
     fun draw(frame: Frame) {
-        if (frame.timestamp == 0L) return
+        if (frame.timestamp == 0L || program == 0) return
         if (!texCoordsReady || frame.hasDisplayGeometryChanged()) {
             quadCoords.position(0)
             quadTexCoords.position(0)
@@ -88,6 +101,8 @@ class BackgroundRenderer {
         GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
         if (status[0] == 0) {
             Log.e("KaszmirAR", "Background shader error: ${GLES20.glGetShaderInfoLog(shader)}")
+            GLES20.glDeleteShader(shader)
+            return 0
         }
         return shader
     }

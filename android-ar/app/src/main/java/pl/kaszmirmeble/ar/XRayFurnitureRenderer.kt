@@ -18,6 +18,7 @@ class XRayFurnitureRenderer {
     private var mvpUniform = 0
     private var colorUniform = 0
     private val vpMatrix = FloatArray(16)
+    private var frozenInteriorSign: Float? = null
     private var reusableBuffer: FloatBuffer = ByteBuffer.allocateDirect(4096 * 4)
         .order(ByteOrder.nativeOrder()).asFloatBuffer()
 
@@ -37,24 +38,52 @@ class XRayFurnitureRenderer {
     )
 
     fun createOnGlThread() {
+        if (program != 0) GLES20.glDeleteProgram(program)
+        program = 0
         val vs = compileShader(GLES20.GL_VERTEX_SHADER, VS)
         val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, FS)
-        program = GLES20.glCreateProgram().also {
-            GLES20.glAttachShader(it, vs)
-            GLES20.glAttachShader(it, fs)
-            GLES20.glLinkProgram(it)
+        if (vs == 0 || fs == 0) return
+        val created = GLES20.glCreateProgram()
+        GLES20.glAttachShader(created, vs)
+        GLES20.glAttachShader(created, fs)
+        GLES20.glLinkProgram(created)
+        val status = IntArray(1)
+        GLES20.glGetProgramiv(created, GLES20.GL_LINK_STATUS, status, 0)
+        GLES20.glDeleteShader(vs)
+        GLES20.glDeleteShader(fs)
+        if (status[0] == 0) {
+            Log.e("KaszmirAR", "XRay program link error: ${GLES20.glGetProgramInfoLog(created)}")
+            GLES20.glDeleteProgram(created)
+            return
         }
+        program = created
         posAttrib = GLES20.glGetAttribLocation(program, "a_Pos")
         mvpUniform = GLES20.glGetUniformLocation(program, "u_Mvp")
         colorUniform = GLES20.glGetUniformLocation(program, "u_Color")
+    }
+
+    fun resetInteriorSign() {
+        frozenInteriorSign = null
+    }
+
+    fun interiorSign(): Int = when {
+        frozenInteriorSign == null -> 0
+        frozenInteriorSign!! >= 0f -> 1
+        else -> -1
+    }
+
+    fun setInteriorSign(sign: Int) {
+        frozenInteriorSign = if (sign == 0) null else sign.toFloat()
     }
 
     fun drawScene(
         points: List<FloatArray>,
         camPos: FloatArray,
         viewMatrix: FloatArray,
-        projMatrix: FloatArray
+        projMatrix: FloatArray,
+        extraPoints: List<FloatArray> = emptyList()
     ) {
+        if (points.size < 2) frozenInteriorSign = null
         if (points.isEmpty() || program == 0) return
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
         GLES20.glUseProgram(program)
@@ -63,6 +92,10 @@ class XRayFurnitureRenderer {
 
         for (idx in points.indices) {
             drawMarker(points[idx], idx == 0)
+        }
+        // Punkty krzywizny / pomiaru kontrolnego — mniejsze znaczniki.
+        for (extra in extraPoints) {
+            drawMarker(extra, false)
         }
 
         if (points.size < 2) {
@@ -84,7 +117,11 @@ class XRayFurnitureRenderer {
             return
         }
 
-        val turnSign = computeInteriorSign(points, camPos)
+        // Strona zabudowy zamrożona po postawieniu punktów: przejście kamerą
+        // na drugą stronę linii nie odwraca bryły przez ścianę.
+        val turnSign = frozenInteriorSign ?: computeInteriorSign(points, camPos).also {
+            if (points.size >= 2) frozenInteriorSign = it
+        }
         val baseY = points.minOf { it[1] }
 
         for (i in 0 until points.size - 1) {
@@ -219,9 +256,9 @@ class XRayFurnitureRenderer {
 
         val widthMm = effLen * 1000.0
         val divisions = if (isWardrobe) {
-            max(2, ceil(widthMm / 650.0).toInt())
+            max(1, ceil(widthMm / 650.0).toInt())
         } else {
-            max(2, ceil(widthMm / 600.0).toInt())
+            max(1, ceil(widthMm / 600.0).toInt())
         }
         val outEps = 0.004f
         for (k in 1 until divisions) {
@@ -288,6 +325,8 @@ class XRayFurnitureRenderer {
         GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
         if (status[0] == 0) {
             Log.e("KaszmirAR", "XRay shader error: ${GLES20.glGetShaderInfoLog(shader)}")
+            GLES20.glDeleteShader(shader)
+            return 0
         }
         return shader
     }

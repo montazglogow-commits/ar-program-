@@ -34,6 +34,7 @@ import com.google.ar.core.Anchor
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Config
 import com.google.ar.core.Plane
+import com.google.ar.core.Pose
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingFailureReason
 import com.google.ar.core.TrackingState
@@ -50,11 +51,9 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.abs
 import kotlin.math.acos
-import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
-import kotlin.math.tan
 
 class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
 
@@ -78,21 +77,24 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private lateinit var txtMeasure: TextView
     private lateinit var txtPrice: TextView
     private lateinit var txtTracking: TextView
+    private lateinit var txtPreview: TextView
     private lateinit var btnViewMode: Button
     private lateinit var btnKind: Button
     private lateinit var btnHeight: Button
     private lateinit var btnDepth: Button
     private lateinit var btnDecor: Button
     private lateinit var btnLed: Button
+    private lateinit var btnCurve: Button
+    private lateinit var btnControl: Button
 
     private lateinit var projectStore: ProjectStore
     private val backgroundRenderer = BackgroundRenderer()
     private val furnitureRenderer = XRayFurnitureRenderer()
 
-    private var session: Session? = null
+    @Volatile private var session: Session? = null
     private var installRequested = false
     private var glReady = false
-    private var textureBound = false
+    @Volatile private var textureBound = false
     private var viewportWidth = 1
     private var viewportHeight = 1
     private var viewportChanged = false
@@ -102,29 +104,67 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private val heightPointRequested = AtomicBoolean(false)
     private val undoRequested = AtomicBoolean(false)
     private val clearRequested = AtomicBoolean(false)
+    private val cancelCollectRequested = AtomicBoolean(false)
+    private val clearControlRequested = AtomicBoolean(false)
 
-    // 2.2 / nr 1: jakość śledzenia
+    private enum class CaptureMode { LAYOUT, HEIGHT, CURVATURE, CONTROL }
+    @Volatile private var captureMode = CaptureMode.LAYOUT
+    @Volatile private var curvatureWallIdx = 0
+    @Volatile private var controlWallIdx = 0
+    @Volatile private var controlSummary = ""
+    @Volatile private var curvatureSnapshot: List<CurvatureMeasurement> = emptyList()
+    private val curvatureAnchors = mutableMapOf<Int, MutableList<Anchor>>()
+    private val controlAnchors = mutableListOf<Anchor>()
+    private var heightFloorAnchor: Anchor? = null
+    @Volatile private var heightFloorPoint: FloatArray? = null
+
+    // 2.5 / nr 2: zbieranie próbek punktu (mediana) — tylko wątek GL.
+    private var collecting = false
+    private var collectStartMs = 0L
+    private var collectMode = CaptureMode.LAYOUT
+    private var collectHeightStage = 0
+    private var collectWallIdx = 0
+    @Volatile private var collectingUi = false
+    @Volatile private var lastStatusMs = 0L
+    @Volatile private var lastStaleUi = false
+    private val collectSamples = mutableListOf<FloatArray>() // x,y,z,qx,qy,qz,qw,distCam
+    @Volatile private var lastPreviewMs = 0L
+    @Volatile private var lastPreviewText = ""
+    private var lastUiRefreshMs = 0L
+    private var lastUiSignature = ""
+
+    // 2.5 / nr 9: pomiar wczytany z folderu (edycja bez anchorów AR).
+    @Volatile private var loadedMode = false
+    @Volatile private var loadedId: String? = null
+    @Volatile private var loadedName: String? = null
+    @Volatile private var loadedPhotoPath = ""
+    @Volatile private var measurementStartedMs = 0L
+    @Volatile private var lastPhotoMs = 0L
+    @Volatile private var anchorsStale = false
+
+    // 2.2 / nr 1 + 2.5: jakość śledzenia. trackingOk = stabilne śledzenie
+    // (ta sama definicja w UI i wątku GL).
     @Volatile private var trackingOk = false
+    @Volatile private var wasTracking = false
     @Volatile private var trackingGoodSinceMs = 0L
     @Volatile private var lastTrackingUi = ""
 
     // 2.2 / nr 3: ręczne korekty ścian z miarki (indeks ściany -> mm)
     private val manualWallsMm = ConcurrentHashMap<Int, Int>()
 
-    // 2.2 / nr 6: zmierzona wysokość do sufitu
-    @Volatile private var measuredHeightMm: Int? = null
+    // 2.2 / nr 6 + 2.5: zmierzona wysokość sufitu. Zabudowa = sufit - luz 30 mm.
+    @Volatile private var measuredCeilingMm: Int? = null
     @Volatile private var heightStage = 0 // 0=wył., 1=czekam na podłogę, 2=czekam na sufit
-    @Volatile private var heightFloorY = 0f
 
     @Volatile private var lastPointsSnapshot: List<FloatArray> = emptyList()
     @Volatile private var lastErrorMs: Long = 0L
 
-    private var viewMode = 1
-    private var isWardrobe = false
-    private var heightIdx = 1
-    private var depthIdx = 2
-    private var decorIdx = 0
-    private var ledIdx = 1
+    @Volatile private var viewMode = 1
+    @Volatile private var isWardrobe = false
+    @Volatile private var heightIdx = 1
+    @Volatile private var depthIdx = 2
+    @Volatile private var decorIdx = 0
+    @Volatile private var ledIdx = 1
 
     private val viewMatrix = FloatArray(16)
     private val projMatrix = FloatArray(16)
@@ -145,12 +185,15 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         txtMeasure = findViewById(R.id.txtMeasure)
         txtPrice = findViewById(R.id.txtPrice)
         txtTracking = findViewById(R.id.txtTracking)
+        txtPreview = findViewById(R.id.txtPreview)
         btnViewMode = findViewById(R.id.btnViewMode)
         btnKind = findViewById(R.id.btnKind)
         btnHeight = findViewById(R.id.btnHeight)
         btnDepth = findViewById(R.id.btnDepth)
         btnDecor = findViewById(R.id.btnDecor)
         btnLed = findViewById(R.id.btnLed)
+        btnCurve = findViewById(R.id.btnCurve)
+        btnControl = findViewById(R.id.btnControl)
 
         surfaceView.preserveEGLContextOnPause = true
         surfaceView.setEGLContextClientVersion(2)
@@ -172,52 +215,74 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         furnitureRenderer.ledMode = ledIdx
     }
 
-    private fun effectiveHeightMm(): Int = measuredHeightMm ?: (heightsCm[heightIdx] * 10)
+    /** Wysokość zabudowy: przy pomiarze sufitu odejmujemy 30 mm luzu montażowego. */
+    private fun effectiveHeightMm(): Int =
+        measuredCeilingMm?.let { minOf(it - 30, 2800).coerceAtLeast(1800) } ?: (heightsCm[heightIdx] * 10)
 
     private fun heightLabel(): String =
-        measuredHeightMm?.let { "$it mm (AR)" } ?: "${heightsCm[heightIdx]} cm"
+        measuredCeilingMm?.let { "sufit $it / zabudowa ${effectiveHeightMm()} mm" }
+            ?: "${heightsCm[heightIdx]} cm"
 
     private fun refreshHeightButton() {
-        btnHeight.text = measuredHeightMm?.let { "W: ${it / 10}*" } ?: "W: ${heightsCm[heightIdx]}"
+        btnHeight.text = measuredCeilingMm?.let { "W: ${effectiveHeightMm() / 10}*" }
+            ?: "W: ${heightsCm[heightIdx]}"
+    }
+
+    private fun refreshModeButtons() {
+        btnCurve.text = if (captureMode == CaptureMode.CURVATURE) "Krzyw. ${'A' + curvatureWallIdx} ✓" else "Krzyw."
+        btnControl.text = if (captureMode == CaptureMode.CONTROL) "Kontrola ${'A' + controlWallIdx} ✓" else "Kontrola"
     }
 
     private fun bindButtons() {
         findViewById<Button>(R.id.btnAddPoint).setOnClickListener {
-            if (heightStage > 0) {
-                if (!trackingOk) {
-                    Toast.makeText(this, "Śledzenie słabe — poruszaj powoli telefonem, punkt zablokowany", Toast.LENGTH_SHORT).show()
-                } else {
-                    heightPointRequested.set(true)
-                }
+            if (loadedMode && captureMode == CaptureMode.LAYOUT) {
+                AlertDialog.Builder(this)
+                    .setTitle("Nowy pomiar AR?")
+                    .setMessage("Edytujesz pomiar z folderu. Rozpocząć nowy pomiar AR? Zapisany folder zostanie bez zmian, dopóki nie zapiszesz zmian.")
+                    .setPositiveButton("Nowy pomiar") { _, _ ->
+                        exitLoadedMode()
+                        clearRequested.set(true)
+                        txtStatus.text = "Nowy pomiar — wyceluj w róg przy podłodze i kliknij + Punkt"
+                    }
+                    .setNegativeButton("Anuluj", null)
+                    .show()
                 return@setOnClickListener
             }
             if (!trackingOk) {
-                txtStatus.text = "Śledzenie słabe — poruszaj powoli telefonem. Punkt zablokowany, żeby nie zapisać pomiaru z powietrza"
+                txtStatus.text = "Śledzenie słabe albo dopiero wraca — poruszaj powoli telefonem. Punkt zablokowany, żeby nie zapisać pomiaru z powietrza"
                 Toast.makeText(this, "Śledzenie słabe — punkt zablokowany", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            if (lastPointsSnapshot.size >= 4) {
+            if (captureMode == CaptureMode.LAYOUT && lastPointsSnapshot.size >= 4) {
                 AlertDialog.Builder(this)
                     .setTitle("Nowy pomiar?")
-                    .setMessage("Masz już 4 punkty (układ U). Wyczyścić obecny pomiar i zacząć nowy?")
+                    .setMessage("Masz już 4 punkty (układ U). Wyczyścić obecny pomiar? Pierwszy punkt nowego postawisz osobnym kliknięciem.")
                     .setPositiveButton("Wyczyść") { _, _ ->
                         manualWallsMm.clear()
-                        measuredHeightMm = null
+                        measuredCeilingMm = null
                         heightStage = 0
-                        refreshHeightButton()
-                        syncRendererConfig()
+                        controlSummary = ""
+                        curvatureSnapshot = emptyList()
+                        refreshHeightButton(); syncRendererConfig()
                         clearRequested.set(true)
-                        addPointRequested.set(true)
+                        txtStatus.text = "Wyczyszczono — wyceluj w róg przy podłodze i kliknij + Punkt"
                     }
                     .setNegativeButton("Anuluj", null)
                     .show()
             } else {
+                // 2.5 / nr 2: punkt zbiera próbki przez ~0,45 s i bierze medianę.
+                txtPreview.text = "Zbieram próbki punktu — trzymaj telefon nieruchomo…"
+                collectingUi = true
                 addPointRequested.set(true)
             }
         }
 
         findViewById<Button>(R.id.btnUndo).setOnClickListener {
-            undoRequested.set(true)
+            if (loadedMode) {
+                Toast.makeText(this, "Pomiar z folderu: poprawiaj Miarką albo rozpocznij nowy pomiar przyciskiem + Punkt", Toast.LENGTH_LONG).show()
+            } else {
+                undoRequested.set(true)
+            }
         }
 
         btnViewMode.setOnClickListener {
@@ -237,6 +302,9 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         btnHeight.setOnClickListener { showHeightDialog() }
 
         findViewById<Button>(R.id.btnCorrect).setOnClickListener { showWallCorrectionDialog() }
+
+        btnCurve.setOnClickListener { toggleCurvatureMode() }
+        btnControl.setOnClickListener { toggleControlMode() }
 
         btnDepth.setOnClickListener {
             depthIdx = (depthIdx + 1) % depthsCm.size
@@ -269,12 +337,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
 
         findViewById<Button>(R.id.btnPdf).setOnClickListener {
             val snap = buildSnapshotOrWarn("Najpierw postaw minimum 2 punkty pomiaru.") ?: return@setOnClickListener
-            val res = PdfReportGenerator.generateA4(this, snap)
-            res.onSuccess { path ->
-                Toast.makeText(this, "Zapisano PDF: $path", Toast.LENGTH_LONG).show()
-            }.onFailure { err ->
-                Toast.makeText(this, "Błąd PDF: ${err.message}", Toast.LENGTH_LONG).show()
-            }
+            generatePdfAsync(snap)
         }
 
         findViewById<Button>(R.id.btnCopyKm).setOnClickListener {
@@ -289,13 +352,112 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             val wallsText = snap.wallsMm.mapIndexed { i, w -> "${('A' + i)}=${w}mm" }.joinToString(", ")
             val angLine = if (snap.anglesDeg.isNotEmpty()) {
                 val parts = snap.anglesDeg.map { deg ->
-                    "${formatAnglePl(deg)}\u00B0 (szczelina blatu ~${countertopGapMm(deg, snap.depthMm)} mm)"
+                    "${formatAnglePl(deg)}\u00B0 (odchyłka blatu ${countertopDeviationMm(deg, snap.depthMm)} mm)"
                 }
                 "\nKąt narożnika: " + parts.joinToString(" / ")
             } else ""
-            val msg = "Kaszmir Meble AR v2.4\nZabudowa: ${snap.kind} (${snap.layout})\nŚciany: $wallsText (netto ${snap.netMm} mm)$angLine\nWysokość: ${snap.heightMm} mm | Głębokość: ${snap.depthMm} mm\nDekor: ${snap.decorLabel} (${snap.decorCode}) | ${snap.ledLabel}\nDRC: ${snap.drcSummary}\nOrientacyjnie: ${snap.priceRange}\n${snap.token}"
+            val extraLines = buildString {
+                if (snap.curvatures.isNotEmpty()) append("\nKrzywizna: " + snap.curvatures.joinToString(" | ") { "${'A' + it.wallIndex}: ${it.deviationMm} mm na ${it.alongMm} mm" })
+                if (snap.controlSummary.isNotBlank()) append("\nPomiar kontrolny: ${snap.controlSummary}")
+                if (snap.manualWallsMm.isNotEmpty()) append("\nKorekta z miarki: " + snap.manualWallsMm.entries.sortedBy { it.key }.joinToString(", ") { "${'A' + it.key}=${it.value} mm" })
+                snap.ceilingMm?.let { append("\nSufit: $it mm (zabudowa ${snap.heightMm} mm z luzem)") }
+            }
+            val msg = "Kaszmir Meble AR v${BuildConfig.VERSION_NAME}\nZabudowa: ${snap.kind} (${snap.layout})\nŚciany: $wallsText (netto ${snap.netMm} mm)$angLine\nWysokość: ${snap.heightMm} mm | Głębokość: ${snap.depthMm} mm\nDekor: ${snap.decorLabel} (${snap.decorCode}) | ${snap.ledLabel}\nDRC: ${snap.drcSummary}\nOrientacyjnie: ${snap.priceRange}$extraLines\n${snap.token}"
             val url = "https://wa.me/48500310600?text=${URLEncoder.encode(msg, "UTF-8")}"
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            } catch (e: Exception) {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Kaszmir AR", msg))
+                Toast.makeText(this, "Brak WhatsApp/przeglądarki — treść skopiowana do schowka", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+
+    private fun resetMeasurementState() {
+        manualWallsMm.clear()
+        measuredCeilingMm = null
+        heightStage = 0
+        captureMode = CaptureMode.LAYOUT
+        controlSummary = ""
+        curvatureSnapshot = emptyList()
+        measurementStartedMs = 0L
+        anchorsStale = false
+        furnitureRenderer.resetInteriorSign()
+    }
+
+    private fun exitLoadedMode() {
+        loadedMode = false
+        loadedId = null
+        loadedName = null
+        loadedPhotoPath = ""
+        lastPointsSnapshot = emptyList()
+        resetMeasurementState()
+        refreshHeightButton()
+        refreshModeButtons()
+        syncRendererConfig()
+    }
+
+    private fun chooseWall(title: String, onChosen: (Int) -> Unit) {
+        val walls = computeMetrics(lastPointsSnapshot).first
+        if (walls.isEmpty()) {
+            Toast.makeText(this, "Najpierw postaw minimum 2 punkty pomiaru", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (walls.size == 1) { onChosen(0); return }
+        val labels = walls.mapIndexed { i, w -> "Ściana ${'A' + i}: $w mm" }.toTypedArray()
+        AlertDialog.Builder(this).setTitle(title).setItems(labels) { _, which -> onChosen(which) }
+            .setNegativeButton("Anuluj", null).show()
+    }
+
+    // 2.5 / nr 7: punkty pośrednie krzywizny wybranej ściany.
+    private fun toggleCurvatureMode() {
+        if (captureMode == CaptureMode.CURVATURE) {
+            captureMode = CaptureMode.LAYOUT
+            cancelCollectRequested.set(true)
+            refreshModeButtons()
+            txtStatus.text = "Krzywizna zapisana. Możesz stawiać kolejne punkty albo eksportować pomiar"
+            return
+        }
+        if (loadedMode) {
+            Toast.makeText(this, "Krzywiznę mierzymy na żywo w AR — rozpocznij nowy pomiar", Toast.LENGTH_LONG).show()
+            return
+        }
+        chooseWall("Krzywizna — wybierz ścianę") { wall ->
+            cancelCollectRequested.set(true)
+            clearControlRequested.set(true)
+            curvatureWallIdx = wall
+            captureMode = CaptureMode.CURVATURE
+            heightStage = 0
+            refreshModeButtons()
+            txtStatus.text = "Krzywizna ściany ${'A' + wall}: wyceluj w środek ściany przy podłodze i kliknij + Punkt (maks. 3 punkty). Ponowne Krzyw. kończy tryb"
+        }
+    }
+
+    // 2.5 / nr 8: powtórny pomiar kontrolny wybranej ściany (2 punkty).
+    private fun toggleControlMode() {
+        if (captureMode == CaptureMode.CONTROL) {
+            captureMode = CaptureMode.LAYOUT
+            cancelCollectRequested.set(true)
+            clearControlRequested.set(true)
+            refreshModeButtons()
+            txtStatus.text = "Pomiar kontrolny anulowany"
+            return
+        }
+        if (loadedMode) {
+            Toast.makeText(this, "Pomiar kontrolny robimy na żywo w AR — rozpocznij nowy pomiar", Toast.LENGTH_LONG).show()
+            return
+        }
+        chooseWall("Pomiar kontrolny — wybierz ścianę") { wall ->
+            cancelCollectRequested.set(true)
+            clearControlRequested.set(true)
+            controlWallIdx = wall
+            captureMode = CaptureMode.CONTROL
+            heightStage = 0
+            refreshModeButtons()
+            val ref = computeMetrics(lastPointsSnapshot).first.getOrNull(wall)
+            txtStatus.text = "Kontrola ściany ${'A' + wall} (obecnie $ref mm): postaw 2 punkty na końcach tej ściany przyciskiem + Punkt"
         }
     }
 
@@ -358,17 +520,24 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
 
     override fun onPause() {
         super.onPause()
+        // Żądania punktu nie mogą wykonać się po wznowieniu w innym miejscu.
+        addPointRequested.set(false)
+        heightPointRequested.set(false)
+        undoRequested.set(false)
+        cancelCollectRequested.set(true)
+        trackingOk = false
         surfaceView.onPause()
         session?.pause()
     }
 
     override fun onDestroy() {
+        // Detach na wątku GL; sesję zamykamy dopiero po opróżnieniu kolejki,
+        // żeby nie zamknąć jej równolegle z rysowaniem klatki.
         surfaceView.queueEvent {
-            anchorsGl.forEach { try { it.detach() } catch (_: Throwable) {} }
-            anchorsGl.clear()
+            detachAllAnchorsGl()
+            try { session?.close() } catch (_: Throwable) {}
+            session = null
         }
-        try { session?.close() } catch (_: Throwable) {}
-        session = null
         super.onDestroy()
     }
 
@@ -412,31 +581,80 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
 
             var pointsChanged = false
 
-            if (clearRequested.compareAndSet(true, false)) {
-                anchorsGl.forEach { try { it.detach() } catch (_: Throwable) {} }
-                anchorsGl.clear()
-                pointsChanged = true
+            if (cancelCollectRequested.compareAndSet(true, false)) {
+                collecting = false
+                collectingUi = false
+                collectSamples.clear()
+            }
+            if (clearControlRequested.compareAndSet(true, false)) {
+                controlAnchors.forEach { try { it.detach() } catch (_: Throwable) {} }
+                controlAnchors.clear()
             }
 
-            if (undoRequested.compareAndSet(true, false)) {
-                if (anchorsGl.isNotEmpty()) {
-                    try { anchorsGl.removeAt(anchorsGl.lastIndex).detach() } catch (_: Throwable) {}
-                    val wallCount = max(0, anchorsGl.size - 1)
-                    manualWallsMm.keys.removeAll { it >= wallCount }
+            if (clearRequested.compareAndSet(true, false)) {
+                detachAllAnchorsGl()
+                collecting = false
+                collectSamples.clear()
+                furnitureRenderer.resetInteriorSign()
+                if (!loadedMode) {
+                    captureMode = CaptureMode.LAYOUT
+                    controlSummary = ""
+                    curvatureSnapshot = emptyList()
+                    measurementStartedMs = 0L
+                    lastPointsSnapshot = emptyList()
                     pointsChanged = true
+                    runOnUiThread { refreshModeButtons() }
                 }
             }
 
-            // 2.2 / nr 1: wskaźnik jakości śledzenia + blokada punktu
+            if (undoRequested.compareAndSet(true, false)) {
+                when {
+                    heightStage > 0 -> {
+                        heightStage = 0
+                        captureMode = CaptureMode.LAYOUT
+                        try { heightFloorAnchor?.detach() } catch (_: Throwable) {}
+                        heightFloorAnchor = null
+                        heightFloorPoint = null
+                        runOnUiThread { refreshModeButtons() }
+                        statusUi("Pomiar sufitu anulowany")
+                    }
+                    collecting -> {
+                        collecting = false
+                        collectSamples.clear()
+                        statusUi("Zbieranie próbek punktu anulowane")
+                    }
+                    controlAnchors.isNotEmpty() -> {
+                        try { controlAnchors.removeAt(controlAnchors.lastIndex).detach() } catch (_: Throwable) {}
+                        statusUi("Cofnięto punkt pomiaru kontrolnego")
+                    }
+                    curvatureAnchors.values.any { it.isNotEmpty() } -> {
+                        val wall = curvatureAnchors.entries.lastOrNull { it.value.isNotEmpty() }?.key ?: -1
+                        val list = curvatureAnchors.getValue(wall)
+                        try { list.removeAt(list.lastIndex).detach() } catch (_: Throwable) {}
+                        pointsChanged = true
+                        statusUi("Cofnięto punkt krzywizny ściany ${'A' + wall}")
+                    }
+                    anchorsGl.isNotEmpty() -> {
+                        try { anchorsGl.removeAt(anchorsGl.lastIndex).detach() } catch (_: Throwable) {}
+                        val wallCount = max(0, anchorsGl.size - 1)
+                        manualWallsMm.keys.removeAll { it >= wallCount }
+                        curvatureAnchors.keys.filter { it >= wallCount }.forEach { wall ->
+                            curvatureAnchors.remove(wall)?.forEach { try { it.detach() } catch (_: Throwable) {} }
+                        }
+                        if (anchorsGl.isEmpty()) measurementStartedMs = 0L
+                        pointsChanged = true
+                    }
+                }
+            }
+
+            // Jakość śledzenia: jedna definicja stabilności dla UI i GL.
             val nowMs = System.currentTimeMillis()
             val isTracking = frame.camera.trackingState == TrackingState.TRACKING
-            if (isTracking) {
-                if (!trackingOk) trackingGoodSinceMs = nowMs
-            } else {
-                trackingGoodSinceMs = 0L
-            }
-            trackingOk = isTracking
+            if (isTracking && !wasTracking) trackingGoodSinceMs = nowMs
+            if (!isTracking) trackingGoodSinceMs = 0L
+            wasTracking = isTracking
             val trackingStable = isTracking && nowMs - trackingGoodSinceMs >= 400L
+            trackingOk = trackingStable
             val trackingLabel = when {
                 trackingStable -> "Śledzenie: OK — możesz stawiać punkt"
                 isTracking -> "Śledzenie: wraca… poczekaj chwilę"
@@ -451,123 +669,68 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 }
             }
 
-            // Punkt wysokości (nr 6) ma pierwszeństwo przed punktem ściany.
-            if (heightPointRequested.compareAndSet(true, false)) {
-                when {
-                    !isTracking -> runOnUiThread {
-                        txtStatus.text = "Śledzenie słabe — punkt wysokości zablokowany. Poruszaj powoli telefonem i kliknij + Punkt jeszcze raz"
+            // 2.5 / nr 2: start zbierania próbek punktu.
+            if (addPointRequested.compareAndSet(true, false)) {
+                if (!trackingStable) {
+                    collectingUi = false
+                    statusUi("Śledzenie słabe albo dopiero wróciło — poczekaj chwilę i kliknij + Punkt jeszcze raz")
+                } else if (!collecting) {
+                    collecting = true
+                    collectStartMs = nowMs
+                    collectMode = if (heightStage > 0) CaptureMode.HEIGHT else captureMode
+                    collectHeightStage = heightStage
+                    collectWallIdx = when (collectMode) {
+                        CaptureMode.CURVATURE -> curvatureWallIdx
+                        CaptureMode.CONTROL -> controlWallIdx
+                        else -> 0
                     }
-                    !trackingStable -> runOnUiThread {
-                        txtStatus.text = "Śledzenie dopiero wróciło — poczekaj chwilę i kliknij + Punkt jeszcze raz"
-                    }
-                    else -> {
-                        val hit = frame.hitTest(viewportWidth / 2f, viewportHeight / 2f)
-                            .firstOrNull { h -> val t = h.trackable; t is Plane && t.isPoseInPolygon(h.hitPose) }
-                        val hitPlane = hit?.trackable as? Plane
-                        val wrongPlaneMsg: String? = when {
-                            hit == null -> null
-                            hitPlane?.type == Plane.Type.VERTICAL ->
-                                "Punkt odrzucony: to ściana pionowa. Wyceluj w ${if (heightStage == 1) "podłogę" else "sufit"} przy ścianie"
-                            heightStage == 1 && hitPlane?.type == Plane.Type.HORIZONTAL_DOWNWARD_FACING ->
-                                "Punkt odrzucony: to sufit, a czekam na podłogę. Wyceluj w podłogę przy ścianie"
-                            heightStage == 2 && hitPlane?.type == Plane.Type.HORIZONTAL_UPWARD_FACING ->
-                                "Punkt odrzucony: to podłoga/blat, a czekam na sufit. Wyceluj w sufit nad tym miejscem"
-                            else -> null
-                        }
-                        if (hit == null) {
-                            runOnUiThread {
-                                txtStatus.text = if (heightStage == 1)
-                                    "Nie widzę pewnej podłogi — poruszaj powoli telefonem i wyceluj w podłogę przy ścianie"
-                                else
-                                    "Nie widzę pewnego sufitu — poruszaj powoli telefonem i wyceluj w sufit przy ścianie"
-                            }
-                        } else if (wrongPlaneMsg != null) {
-                            runOnUiThread {
-                                txtStatus.text = wrongPlaneMsg
-                                Toast.makeText(this@MainActivity, wrongPlaneMsg, Toast.LENGTH_LONG).show()
-                            }
-                        } else if (heightStage == 1) {
-                            heightFloorY = hit.hitPose.ty()
-                            heightStage = 2
-                            runOnUiThread {
-                                txtStatus.text = "Podłoga zapisana. Teraz wyceluj w sufit nad tym miejscem i kliknij + Punkt"
-                            }
-                        } else if (heightStage == 2) {
-                            val hMm = (kotlin.math.abs(hit.hitPose.ty() - heightFloorY) * 1000f).roundToInt()
-                            if (hMm in 1800..3500) {
-                                measuredHeightMm = hMm
-                                heightStage = 0
-                                syncRendererConfig()
-                                updateMeasurementUi(lastPointsSnapshot)
-                                runOnUiThread {
-                                    refreshHeightButton()
-                                    txtStatus.text = "Wysokość zmierzona: $hMm mm — używam jej zamiast listy 240/260/280"
-                                    Toast.makeText(this@MainActivity, "Wysokość: $hMm mm", Toast.LENGTH_LONG).show()
-                                }
-                            } else {
-                                runOnUiThread {
-                                    txtStatus.text = "Wynik $hMm mm wygląda błędnie — wyceluj dokładniej w sufit i kliknij + Punkt jeszcze raz"
-                                }
-                            }
-                        }
-                    }
+                    collectSamples.clear()
                 }
             }
+            heightPointRequested.set(false)
 
-            if (addPointRequested.compareAndSet(true, false)) {
-                when {
-                    !isTracking -> runOnUiThread {
-                        txtStatus.text = "Śledzenie słabe — punkt zablokowany, nic nie zapisałem. Poruszaj powoli telefonem"
+            if (collecting) {
+                if (!isTracking) {
+                    collecting = false
+                    collectingUi = false
+                    collectSamples.clear()
+                    statusUi("Śledzenie zniknęło podczas zbierania próbek — punkt anulowany")
+                } else {
+                    val hit = findDesiredHit(frame)
+                    if (hit != null) {
+                        val hp = hit.hitPose
+                        val cp = frame.camera.pose
+                        val distCam = sqrt(
+                            (hp.tx() - cp.tx()) * (hp.tx() - cp.tx()) +
+                                (hp.ty() - cp.ty()) * (hp.ty() - cp.ty()) +
+                                (hp.tz() - cp.tz()) * (hp.tz() - cp.tz())
+                        )
+                        val q = hp.rotationQuaternion
+                        collectSamples.add(
+                            floatArrayOf(hp.tx(), hp.ty(), hp.tz(), q[0], q[1], q[2], q[3], distCam)
+                        )
                     }
-                    !trackingStable -> runOnUiThread {
-                        txtStatus.text = "Śledzenie dopiero wróciło — poczekaj chwilę i kliknij + Punkt jeszcze raz"
+                    val elapsed = nowMs - collectStartMs
+                    if (elapsed >= 450L && collectSamples.size >= 3) {
+                        collecting = false
+                        collectingUi = false
+                        val samples = collectSamples.toList()
+                        collectSamples.clear()
+                        pointsChanged = finalizeCollectedPoint(activeSession, samples) || pointsChanged
+                    } else if (elapsed > 1500L) {
+                        collecting = false
+                        collectingUi = false
+                        collectSamples.clear()
+                        statusUi("Nie widzę pewnej płaszczyzny — poruszaj powoli telefonem, aby wykryć ${desiredSurfaceName()}")
                     }
-                    else -> {
-                        // Tylko pewna płaszczyzna — bez fallbacku na punkt w powietrzu.
-                        val validHit = frame.hitTest(viewportWidth / 2f, viewportHeight / 2f)
-                            .firstOrNull { h -> val t = h.trackable; t is Plane && t.isPoseInPolygon(h.hitPose) }
-                        if (validHit == null) {
-                            runOnUiThread { txtStatus.text = "Nie widzę pewnej płaszczyzny — poruszaj powoli telefonem, aby wykryć podłogę przy ścianie" }
-                        } else {
-                            // 2.3 / nr 5: zabezpieczenia przed błędnym punktem
-                            val plane = validHit.trackable as Plane
-                            val hp = validHit.hitPose
-                            val camPose = frame.camera.pose
-                            val distCamM = sqrt(
-                                (hp.tx() - camPose.tx()) * (hp.tx() - camPose.tx()) +
-                                (hp.ty() - camPose.ty()) * (hp.ty() - camPose.ty()) +
-                                (hp.tz() - camPose.tz()) * (hp.tz() - camPose.tz())
-                            )
-                            val lastPose = anchorsGl.lastOrNull()?.pose
-                            val distPrevM = if (lastPose == null) Float.MAX_VALUE else sqrt(
-                                (hp.tx() - lastPose.tx()) * (hp.tx() - lastPose.tx()) +
-                                (hp.tz() - lastPose.tz()) * (hp.tz() - lastPose.tz())
-                            )
-                            val heightDiffCm = if (lastPose == null) 0 else ((hp.ty() - lastPose.ty()) * 100f).roundToInt()
-                            val rejectMsg: String? = when {
-                                plane.type == Plane.Type.VERTICAL ->
-                                    "Punkt odrzucony: to ściana pionowa. Wyceluj w róg przy podłodze"
-                                plane.type == Plane.Type.HORIZONTAL_DOWNWARD_FACING ->
-                                    "Punkt odrzucony: to sufit. Wyceluj w róg przy podłodze"
-                                distCamM > 6f ->
-                                    "Punkt odrzucony: za daleko (${String.format(Locale("pl", "PL"), "%.1f", distCamM)} m). Podejdź bliżej — maks. ok. 6 m"
-                                distPrevM < 0.30f ->
-                                    "Punkt odrzucony: za blisko poprzedniego (${(distPrevM * 100f).roundToInt()} cm, minimum 30 cm). Wyceluj w następny róg"
-                                abs(heightDiffCm) > 50 ->
-                                    "Punkt odrzucony: jest ${abs(heightDiffCm)} cm ${if (heightDiffCm > 0) "wyżej" else "niżej"} niż poprzedni. Celuj przy podłodze, na tej samej wysokości"
-                                else -> null
-                            }
-                            if (rejectMsg != null) {
-                                runOnUiThread {
-                                    txtStatus.text = rejectMsg
-                                    Toast.makeText(this@MainActivity, rejectMsg, Toast.LENGTH_LONG).show()
-                                }
-                            } else if (anchorsGl.size < 4) {
-                                anchorsGl.add(validHit.createAnchor())
-                                pointsChanged = true
-                            }
-                        }
-                    }
+                }
+            } else if (trackingStable && (!loadedMode || heightStage > 0) && nowMs - lastPreviewMs >= 120L) {
+                // Podgląd kandydującego punktu przed kliknięciem.
+                lastPreviewMs = nowMs
+                val text = previewText(frame)
+                if (text != lastPreviewText) {
+                    lastPreviewText = text
+                    runOnUiThread { txtPreview.text = text }
                 }
             }
 
@@ -576,22 +739,47 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 val p = a.pose
                 pts.add(floatArrayOf(p.tx(), p.ty(), p.tz()))
             }
-
-            if (pointsChanged) {
-                lastPointsSnapshot = pts
-                updateMeasurementUi(pts)
-            } else if (pts.isNotEmpty()) {
+            val anchorsTracking = anchorsGl.all { it.trackingState == TrackingState.TRACKING }
+            anchorsStale = pts.isNotEmpty() && (!isTracking || !anchorsTracking)
+            if (!loadedMode && pts.isNotEmpty() && isTracking && anchorsTracking) {
+                // Snapshot eksportu = to, co widać; przy utracie śledzenia zamrażamy ostatni dobry.
                 lastPointsSnapshot = pts
             }
+            if (anchorsStale != lastStaleUi && pts.isNotEmpty()) {
+                lastStaleUi = anchorsStale
+                updateMeasurementUi(lastPointsSnapshot)
+            }
+            if (pointsChanged) {
+                recomputeCurvatureSnapshot(pts)
+                lastUiRefreshMs = nowMs
+                lastUiSignature = uiSignature(pts)
+                updateMeasurementUi(if (loadedMode) lastPointsSnapshot else pts)
+            } else if (!loadedMode && pts.isNotEmpty() && isTracking && anchorsTracking &&
+                nowMs - lastUiRefreshMs >= 250L
+            ) {
+                // Anchor drift ARCore ma być widoczny na ekranie tak samo jak w eksporcie.
+                val sig = uiSignature(pts)
+                if (sig != lastUiSignature) {
+                    lastUiSignature = sig
+                    lastUiRefreshMs = nowMs
+                    recomputeCurvatureSnapshot(pts)
+                    updateMeasurementUi(pts)
+                }
+            }
 
-            if (frame.camera.trackingState == TrackingState.TRACKING && pts.isNotEmpty()) {
+            if (isTracking && pts.isNotEmpty()) {
                 frame.camera.getViewMatrix(viewMatrix, 0)
                 frame.camera.getProjectionMatrix(projMatrix, 0, 0.1f, 50.0f)
                 val cp = frame.camera.displayOrientedPose
                 camPos[0] = cp.tx()
                 camPos[1] = cp.ty()
                 camPos[2] = cp.tz()
-                furnitureRenderer.drawScene(pts, camPos, viewMatrix, projMatrix)
+                val extra = mutableListOf<FloatArray>()
+                curvatureAnchors.values.forEach { list ->
+                    list.forEach { a -> val p = a.pose; extra.add(floatArrayOf(p.tx(), p.ty(), p.tz())) }
+                }
+                controlAnchors.forEach { a -> val p = a.pose; extra.add(floatArrayOf(p.tx(), p.ty(), p.tz())) }
+                furnitureRenderer.drawScene(pts, camPos, viewMatrix, projMatrix, extra)
             }
         } catch (e: Throwable) {
             val now = System.currentTimeMillis()
@@ -603,6 +791,371 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             }
         }
     }
+
+    private fun statusUi(message: String, toast: Boolean = false) {
+        lastStatusMs = System.currentTimeMillis()
+        runOnUiThread {
+            txtStatus.text = message
+            if (toast) Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun detachAllAnchorsGl() {
+        anchorsGl.forEach { try { it.detach() } catch (_: Throwable) {} }
+        anchorsGl.clear()
+        curvatureAnchors.values.forEach { list -> list.forEach { try { it.detach() } catch (_: Throwable) {} } }
+        curvatureAnchors.clear()
+        controlAnchors.forEach { try { it.detach() } catch (_: Throwable) {} }
+        controlAnchors.clear()
+        try { heightFloorAnchor?.detach() } catch (_: Throwable) {}
+        heightFloorAnchor = null
+        heightFloorPoint = null
+    }
+
+    private fun effectiveHeightStage(): Int = if (collecting) collectHeightStage else heightStage
+
+    private fun desiredPlaneType(): Plane.Type =
+        if (effectiveHeightStage() == 2) Plane.Type.HORIZONTAL_DOWNWARD_FACING
+        else Plane.Type.HORIZONTAL_UPWARD_FACING
+
+    private fun desiredSurfaceName(): String =
+        if (effectiveHeightStage() == 2) "sufit przy ścianie" else "podłogę przy ścianie"
+
+    /**
+     * Najpierw filtrujemy pożądaną płaszczyznę. Wcześniej brany był najbliższy hit
+     * (zwykle ściana pionowa przed podłogą) i punkt był odrzucany, mimo że dalej
+     * na liście była poprawna podłoga.
+     */
+    private fun findDesiredHit(frame: com.google.ar.core.Frame): com.google.ar.core.HitResult? {
+        val wanted = desiredPlaneType()
+        return frame.hitTest(viewportWidth / 2f, viewportHeight / 2f).firstOrNull { h ->
+            val t = h.trackable
+            t is Plane && t.type == wanted && t.isPoseInPolygon(h.hitPose)
+        }
+    }
+
+    private fun anyPlaneHit(frame: com.google.ar.core.Frame): com.google.ar.core.HitResult? =
+        frame.hitTest(viewportWidth / 2f, viewportHeight / 2f).firstOrNull { h ->
+            val t = h.trackable
+            t is Plane && t.isPoseInPolygon(h.hitPose)
+        }
+
+    private fun previewText(frame: com.google.ar.core.Frame): String {
+        val hit = findDesiredHit(frame)
+        if (hit == null) {
+            val any = anyPlaneHit(frame)
+            val anyType = (any?.trackable as? Plane)?.type
+            return when {
+                anyType == Plane.Type.VERTICAL -> "Podgląd: celujesz w ścianę pionową — opuść celownik na ${desiredSurfaceName()}"
+                anyType == Plane.Type.HORIZONTAL_DOWNWARD_FACING && effectiveHeightStage() != 2 ->
+                    "Podgląd: to sufit — wyceluj w podłogę przy ścianie"
+                anyType == Plane.Type.HORIZONTAL_UPWARD_FACING && effectiveHeightStage() == 2 ->
+                    "Podgląd: to podłoga/blat — wyceluj w sufit nad zabudową"
+                else -> "Podgląd: nie widzę pewnej płaszczyzny — poruszaj powoli telefonem"
+            }
+        }
+        val hp = hit.hitPose
+        val candidate = floatArrayOf(hp.tx(), hp.ty(), hp.tz())
+        val pts = lastPointsSnapshot
+        return when {
+            heightStage == 1 -> "Podgląd: podłoga wykryta — kliknij + Punkt, potem zmierz sufit"
+            heightStage == 2 -> {
+                val floor = heightFloorPoint
+                if (floor == null) "Podgląd: sufit wykryty — kliknij + Punkt"
+                else {
+                    val hMm = (abs(candidate[1] - floor[1]) * 1000f).roundToInt()
+                    val xzMm = MeasurementMath.distanceMm(floor, candidate)
+                    "Podgląd wysokości: sufit $hMm mm, zabudowa ${minOf(hMm - 30, 2800)} mm" +
+                        if (xzMm > 1200) " — za daleko od punktu podłogi ($xzMm mm)" else ""
+                }
+            }
+            captureMode == CaptureMode.CURVATURE && pts.size > curvatureWallIdx + 1 -> {
+                val c = MeasurementMath.curvature(
+                    curvatureWallIdx, pts[curvatureWallIdx], pts[curvatureWallIdx + 1], candidate
+                )
+                if (c == null) "Podgląd krzywizny: ściana za krótka"
+                else "Podgląd krzywizny ${'A' + curvatureWallIdx}: odchyłka ${c.deviationMm} mm na ${c.alongMm} mm (${c.percent}%)"
+            }
+            captureMode == CaptureMode.CONTROL -> {
+                if (controlAnchors.isEmpty()) "Podgląd kontroli ${'A' + controlWallIdx}: postaw pierwszy koniec ściany"
+                else {
+                    val first = controlAnchors.first().pose
+                    val len = MeasurementMath.distanceMm(
+                        floatArrayOf(first.tx(), first.ty(), first.tz()), candidate
+                    )
+                    val ref = computeMetrics(pts).first.getOrNull(controlWallIdx)
+                    "Podgląd kontroli ${'A' + controlWallIdx}: $len mm" +
+                        if (ref != null) " (obecnie $ref mm, różnica ${abs(len - ref)} mm)" else ""
+                }
+            }
+            pts.isEmpty() -> "Podgląd: podłoga wykryta — kliknij + Punkt, aby postawić P1"
+            pts.size >= 4 -> "Podgląd: masz 4 punkty (układ U) — Krzyw./Kontrola albo nowy pomiar"
+            else -> {
+                val len = MeasurementMath.distanceMm(pts.last(), candidate)
+                val hDiffCm = ((candidate[1] - pts.last()[1]) * 100f).roundToInt()
+                val warn = when {
+                    len < 300 -> " — za blisko (min. 300 mm)"
+                    len > 10000 -> " — za daleko (maks. 10 m)"
+                    abs(hDiffCm) > 20 -> " — inna wysokość niż poprzedni punkt (${hDiffCm} cm)"
+                    else -> ""
+                }
+                "Podgląd ściany ${'A' + pts.size - 1}: $len mm$warn"
+            }
+        }
+    }
+
+    /** Finalizacja punktu z mediany próbek. Zwraca true, gdy zmienił się pomiar. */
+    private fun finalizeCollectedPoint(session: Session, samples: List<FloatArray>): Boolean {
+        val translations = samples.map { floatArrayOf(it[0], it[1], it[2]) }
+        val median = MeasurementMath.medianPoint(translations) ?: return false
+        val spread = MeasurementMath.maxSpreadMm(translations, median)
+        val yRange = MeasurementMath.yRangeMm(translations)
+        if (yRange > 30) {
+            statusUi("Punkt odrzucony: próbki z różnych wysokości (zakres Y $yRange mm) — celownik na granicy płaszczyzn. Wyceluj jednoznacznie w ${desiredSurfaceName()}", toast = true)
+            return false
+        }
+        if (spread > 35) {
+            statusUi("Punkt odrzucony: telefon poruszył się podczas zbierania (rozrzut $spread mm). Trzymaj nieruchomo i kliknij jeszcze raz", toast = true)
+            return false
+        }
+        val closest = samples.minByOrNull {
+            MeasurementMath.distanceMm(median, floatArrayOf(it[0], it[1], it[2]))
+        } ?: return false
+        val distCamM = samples.map { it[7] }.average().toFloat()
+        if (distCamM > 6f) {
+            statusUi(
+                "Punkt odrzucony: za daleko (${String.format(Locale("pl", "PL"), "%.1f", distCamM)} m). Podejdź bliżej — maks. ok. 6 m",
+                toast = true
+            )
+            return false
+        }
+        fun createAnchor(): Anchor = session.createAnchor(
+            Pose(median, floatArrayOf(closest[3], closest[4], closest[5], closest[6]))
+        )
+
+        return when (collectMode) {
+            CaptureMode.HEIGHT -> finalizeHeightPoint(median) { createAnchor() }
+            CaptureMode.CURVATURE -> finalizeCurvaturePoint(median) { createAnchor() }
+            CaptureMode.CONTROL -> finalizeControlPoint(median) { createAnchor() }
+            CaptureMode.LAYOUT -> finalizeLayoutPoint(median) { createAnchor() }
+        }
+    }
+
+    private fun finalizeLayoutPoint(point: FloatArray, createAnchor: () -> Anchor): Boolean {
+        val last = anchorsGl.lastOrNull()?.pose
+        if (last != null) {
+            val lastPoint = floatArrayOf(last.tx(), last.ty(), last.tz())
+            val distMm = MeasurementMath.distanceMm(lastPoint, point)
+            val heightDiffCm = ((point[1] - lastPoint[1]) * 100f).roundToInt()
+            val reject = when {
+                distMm < 300 -> "Punkt odrzucony: za blisko poprzedniego ($distMm mm, minimum 300 mm). Wyceluj w następny róg"
+                distMm > 10000 -> "Punkt odrzucony: ściana $distMm mm wygląda błędnie (maks. 10 m). Sprawdź celownik"
+                abs(heightDiffCm) > 20 -> "Punkt odrzucony: jest ${abs(heightDiffCm)} cm ${if (heightDiffCm > 0) "wyżej" else "niżej"} niż poprzedni. Celuj przy podłodze, na tej samej wysokości"
+                else -> null
+            }
+            if (reject != null) {
+                statusUi(reject, toast = true)
+                return false
+            }
+        }
+        if (anchorsGl.size >= 4) {
+            statusUi("Masz już 4 punkty (układ U) — Krzyw./Kontrola albo nowy pomiar", toast = true)
+            return false
+        }
+        anchorsGl.add(createAnchor())
+        if (anchorsGl.size == 1) measurementStartedMs = System.currentTimeMillis()
+        statusUi("Punkt P${anchorsGl.size} zapisany (mediana próbek)")
+        return true
+    }
+
+    private fun finalizeCurvaturePoint(point: FloatArray, createAnchor: () -> Anchor): Boolean {
+        val wall = collectWallIdx
+        if (anchorsGl.size <= wall + 1) {
+            statusUi("Krzywizna: najpierw postaw punkty końców ściany ${'A' + wall}", toast = true)
+            return false
+        }
+        val existing = curvatureAnchors[wall].orEmpty()
+        if (existing.size >= 3) {
+            statusUi("Krzywizna ściany ${'A' + wall}: masz już 3 punkty. Zakończ tryb przyciskiem Krzyw.", toast = true)
+            return false
+        }
+        val aPose = anchorsGl[wall].pose
+        val bPose = anchorsGl[wall + 1].pose
+        val a = floatArrayOf(aPose.tx(), aPose.ty(), aPose.tz())
+        val b = floatArrayOf(bPose.tx(), bPose.ty(), bPose.tz())
+        val c = MeasurementMath.curvature(wall, a, b, point)
+        val heightDiffCm = ((point[1] - (a[1] + b[1]) / 2f) * 100f).roundToInt()
+        val reject = when {
+            c == null -> "Krzywizna: ściana za krótka do pomiaru odchyłki"
+            c.percent !in 5..95 -> "Punkt krzywizny odrzucony: celuj między końcami ściany (5–95% długości), nie przy samym rogu"
+            abs(c.deviationMm) > 300 -> "Punkt krzywizny odrzucony: odchyłka ${c.deviationMm} mm wygląda błędnie — celuj w ścianę przy podłodze"
+            abs(heightDiffCm) > 20 -> "Punkt krzywizny odrzucony: inna wysokość niż końce ściany (${heightDiffCm} cm)"
+            existing.any { anchor ->
+                val p = anchor.pose
+                val old = MeasurementMath.curvature(wall, a, b, floatArrayOf(p.tx(), p.ty(), p.tz()))
+                old != null && abs(old.alongMm - c.alongMm) < 300
+            } -> "Punkt krzywizny odrzucony: za blisko poprzedniego punktu krzywizny (min. 300 mm wzdłuż ściany)"
+            else -> null
+        }
+        if (reject != null) {
+            statusUi(reject, toast = true)
+            return false
+        }
+        curvatureAnchors.getOrPut(wall) { mutableListOf() }.add(createAnchor())
+        statusUi("Krzywizna ${'A' + wall}: odchyłka ${c!!.deviationMm} mm na ${c.alongMm} mm (${c.percent}%). Dodaj kolejny albo zakończ Krzyw.")
+        return true
+    }
+
+    private fun finalizeControlPoint(point: FloatArray, createAnchor: () -> Anchor): Boolean {
+        if (controlAnchors.size >= 2) {
+            statusUi("Kontrola: wynik już policzony — wybierz opcję w oknie albo wyłącz Kontrolę", toast = true)
+            return false
+        }
+        if (controlAnchors.size == 1) {
+            val first = controlAnchors.first().pose
+            val firstPoint = floatArrayOf(first.tx(), first.ty(), first.tz())
+            val lenMm = MeasurementMath.distanceMm(firstPoint, point)
+            val heightDiffCm = ((point[1] - firstPoint[1]) * 100f).roundToInt()
+            val reject = when {
+                lenMm < 300 -> "Kontrola odrzucona: za blisko pierwszego końca ($lenMm mm)"
+                lenMm > 10000 -> "Kontrola odrzucona: $lenMm mm wygląda błędnie (maks. 10 m)"
+                abs(heightDiffCm) > 20 -> "Kontrola odrzucona: końce na innej wysokości (${heightDiffCm} cm)"
+                else -> null
+            }
+            if (reject != null) {
+                statusUi(reject, toast = true)
+                return false
+            }
+            controlAnchors.add(createAnchor())
+            val wall = collectWallIdx
+            val reference = computeMetrics(lastPointsSnapshot, applyManual = false).first.getOrNull(wall)
+            if (reference == null) {
+                clearControlRequested.set(true)
+                captureMode = CaptureMode.LAYOUT
+                runOnUiThread { refreshModeButtons() }
+                statusUi("Kontrola: brak ściany odniesienia", toast = true)
+                return false
+            }
+            val verdict = MeasurementMath.controlVerdict(reference, lenMm)
+            val average = (reference + lenMm) / 2
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val builder = AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Pomiar kontrolny ściany ${'A' + wall}")
+                    .setMessage("Pomiar AR: $reference mm\nKontrola: $lenMm mm\nWynik: $verdict\n\nŚrednia: $average mm (zapisze się jako korekta z miarki).")
+                    .setOnCancelListener {
+                        clearControlRequested.set(true)
+                        txtStatus.text = "Kontrola ściany ${'A' + wall}: postaw 2 punkty na końcach ściany"
+                    }
+                if (!verdict.startsWith("DUŻY")) builder.setPositiveButton("Użyj średniej") { _, _ ->
+                        manualWallsMm[wall] = average
+                        controlSummary = "ściana ${'A' + wall}: $reference vs $lenMm mm, użyto średniej $average mm"
+                        clearControlRequested.set(true)
+                        captureMode = CaptureMode.LAYOUT
+                        refreshModeButtons()
+                        updateMeasurementUi(lastPointsSnapshot)
+                    }
+                    .setNeutralButton("Zostaw obecny") { _, _ ->
+                        controlSummary = "ściana ${'A' + wall}: $reference vs $lenMm mm, zostawiono $reference mm"
+                        clearControlRequested.set(true)
+                        captureMode = CaptureMode.LAYOUT
+                        refreshModeButtons()
+                        updateMeasurementUi(lastPointsSnapshot)
+                    }
+                builder.setNegativeButton("Zmierz jeszcze raz") { _, _ ->
+                        clearControlRequested.set(true)
+                        txtStatus.text = "Kontrola ściany ${'A' + wall}: postaw 2 punkty na końcach ściany"
+                    }
+                    .show()
+            }
+            return true
+        }
+        controlAnchors.add(createAnchor())
+        statusUi("Kontrola ${'A' + collectWallIdx}: pierwszy koniec zapisany — postaw drugi koniec ściany")
+        return false
+    }
+
+    private fun finalizeHeightPoint(point: FloatArray, createAnchor: () -> Anchor): Boolean {
+        return if (collectHeightStage == 1) {
+            try { heightFloorAnchor?.detach() } catch (_: Throwable) {}
+            heightFloorAnchor = createAnchor()
+            heightFloorPoint = point.copyOf()
+            heightStage = 2
+            statusUi("Podłoga zapisana. Teraz wyceluj w sufit nad tym miejscem i kliknij + Punkt")
+            false
+        } else if (collectHeightStage == 2) {
+            val floor = heightFloorAnchor?.pose?.let {
+                floatArrayOf(it.tx(), it.ty(), it.tz())
+            } ?: heightFloorPoint
+            if (floor == null) {
+                heightStage = 1
+                statusUi("Brak punktu podłogi — wyceluj w podłogę przy ścianie i kliknij + Punkt", toast = true)
+                return false
+            }
+            val xzMm = run {
+                val wallPts = lastPointsSnapshot
+                if (wallPts.size >= 2 && heightFloorAnchor == null) {
+                    // Odległość od łamanej zabudowy, nie od jej środka —
+                    // sufit nad narożnikiem długiej ściany jest poprawny.
+                    var best = Int.MAX_VALUE
+                    for (i in 0 until wallPts.size - 1) {
+                        val c = MeasurementMath.curvature(i, wallPts[i], wallPts[i + 1], point)
+                        if (c != null) best = minOf(best, kotlin.math.abs(c.deviationMm))
+                    }
+                    if (best == Int.MAX_VALUE) MeasurementMath.distanceMm(floor, point) else best
+                } else {
+                    MeasurementMath.distanceMm(floor, point)
+                }
+            }
+            val ceilingMm = (abs(point[1] - floor[1]) * 1000f).roundToInt()
+            when {
+                xzMm > 1200 -> {
+                    statusUi("Punkt sufitu odrzucony: $xzMm mm od zabudowy w poziomie. Celuj w sufit nad zabudową", toast = true)
+                    false
+                }
+                ceilingMm !in 1800..3500 -> {
+                    statusUi("Wynik $ceilingMm mm wygląda błędnie — wyceluj dokładniej w sufit i kliknij + Punkt jeszcze raz", toast = true)
+                    false
+                }
+                else -> {
+                    measuredCeilingMm = ceilingMm
+                    heightStage = 0
+                    captureMode = CaptureMode.LAYOUT
+                    try { heightFloorAnchor?.detach() } catch (_: Throwable) {}
+                    heightFloorAnchor = null
+                    heightFloorPoint = null
+                    syncRendererConfig()
+                    runOnUiThread {
+                        refreshHeightButton()
+                        txtStatus.text = "Sufit: $ceilingMm mm — zabudowa ${effectiveHeightMm()} mm (30 mm luzu montażowego)"
+                        Toast.makeText(this@MainActivity, "Sufit: $ceilingMm mm", Toast.LENGTH_LONG).show()
+                    }
+                    updateMeasurementUi(lastPointsSnapshot)
+                    true
+                }
+            }
+        } else false
+    }
+
+    private fun recomputeCurvatureSnapshot(pts: List<FloatArray>) {
+        if (loadedMode) return
+        val out = mutableListOf<CurvatureMeasurement>()
+        curvatureAnchors.entries.sortedBy { it.key }.forEach { (wall, anchors) ->
+            if (pts.size <= wall + 1) return@forEach
+            anchors.forEach { anchor ->
+                val p = anchor.pose
+                MeasurementMath.curvature(
+                    wall, pts[wall], pts[wall + 1], floatArrayOf(p.tx(), p.ty(), p.tz())
+                )?.let { out.add(CurvatureMeasurement(it.wallIndex, it.deviationMm, it.alongMm, it.percent)) }
+            }
+        }
+        curvatureSnapshot = out
+    }
+
+    private fun uiSignature(pts: List<FloatArray>): String =
+        pts.joinToString(";") { p -> p.joinToString(",") { (it * 1000f).roundToInt().toString() } } +
+            "|" + curvatureSnapshot.joinToString(",") { "${it.wallIndex}:${it.deviationMm}@${it.alongMm}" } +
+            "|$controlSummary"
 
     private fun trackingReasonPl(reason: TrackingFailureReason?): String = when (reason) {
         TrackingFailureReason.INSUFFICIENT_LIGHT -> "za ciemno"
@@ -617,68 +1170,33 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     private fun formatAnglePl(deg: Double): String =
         String.format(Locale("pl", "PL"), "%.1f", deg)
 
-    private fun countertopGapMm(angleDeg: Double, depthMm: Int): Int =
-        (abs(tan(Math.toRadians(90.0 - angleDeg))) * depthMm).roundToInt()
+    private fun countertopDeviationMm(angleDeg: Double, depthMm: Int): Int =
+        MeasurementMath.countertopDeviationMm(angleDeg, depthMm)
 
     private fun angleInfoText(angles: List<Double>): String {
         if (angles.isEmpty()) return ""
         val depthMm = depthsCm[depthIdx] * 10
-        val parts = angles.map { deg ->
-            val gap = countertopGapMm(deg, depthMm)
-            val gapNote = if (gap >= 5) "szczelina blatu (${depthsCm[depthIdx]} cm): ~$gap mm — docinać pod kątem"
-                          else "szczelina blatu: ~$gap mm — praktycznie prosto"
-            "${formatAnglePl(deg)}\u00B0, $gapNote"
+        val parts = angles.filter { it.isFinite() }.map { deg ->
+            val dev = countertopDeviationMm(deg, depthMm)
+            val note = when {
+                deg < 75.0 || deg > 105.0 -> "kąt wygląda błędnie — sprawdź punkty narożnika"
+                dev > 4 -> "szczelina blatu (${depthsCm[depthIdx]} cm): ~$dev mm — docinać pod kątem"
+                dev < -4 -> "zakładka/docinka blatu: ~${abs(dev)} mm — docinać pod kątem"
+                else -> "odchyłka blatu: ~$dev mm — praktycznie prosto"
+            }
+            "${formatAnglePl(deg)}\u00B0, $note"
         }
         return " · Kąt: " + parts.joinToString(" / ")
     }
 
     private fun computeMetrics(pts: List<FloatArray>, applyManual: Boolean = true): Triple<List<Int>, Int, List<Double>> {
-        val walls = mutableListOf<Int>()
-        for (i in 0 until pts.size - 1) {
-            val dx = pts[i + 1][0] - pts[i][0]
-            val dz = pts[i + 1][2] - pts[i][2]
-            val measuredMm = (sqrt(dx * dx + dz * dz) * 1000f).roundToInt()
-            walls.add(if (applyManual) (manualWallsMm[i] ?: measuredMm) else measuredMm)
-        }
-        val depthMm = depthsCm[depthIdx] * 10
-        val corners = max(0, walls.size - 1)
-        val grossMm = walls.sum()
-        val netMm = max(0, grossMm - corners * depthMm)
-
-        val angles = mutableListOf<Double>()
-        for (i in 1 until pts.size - 1) {
-            val v1x = pts[i - 1][0] - pts[i][0]
-            val v1z = pts[i - 1][2] - pts[i][2]
-            val v2x = pts[i + 1][0] - pts[i][0]
-            val v2z = pts[i + 1][2] - pts[i][2]
-            val l1 = sqrt(v1x * v1x + v1z * v1z)
-            val l2 = sqrt(v2x * v2x + v2z * v2z)
-            if (l1 > 0.05f && l2 > 0.05f) {
-                val cosA = ((v1x * v2x + v1z * v2z) / (l1 * l2)).coerceIn(-1f, 1f)
-                // 2.3 / nr 4: kąt z dokładnością 0,1°
-                val deg = (Math.toDegrees(acos(cosA.toDouble())) * 10.0).roundToInt() / 10.0
-                angles.add(deg)
-            }
-        }
-        return Triple(walls, netMm, angles)
+        val walls = MeasurementMath.wallsMm(pts, if (applyManual) manualWallsMm else emptyMap())
+        val netMm = MeasurementMath.netMm(walls, depthsCm[depthIdx] * 10)
+        return Triple(walls, netMm, MeasurementMath.anglesDeg(pts))
     }
 
-    private fun calcDrcSummary(wallsMm: List<Int>): String {
-        if (wallsMm.isEmpty()) return "Brak ścian"
-        val depthMm = depthsCm[depthIdx] * 10
-        val parts = wallsMm.mapIndexed { idx, w ->
-            val effW = if (idx > 0) max(300, w - depthMm) else w
-            if (isWardrobe) {
-                val doors = max(2, ceil(effW / 650.0).toInt())
-                val leaf = max(1, (effW - (doors + 1) * 3) / doors)
-                "${('A' + idx)}: $doors skrz. × ${leaf}mm (≤650)"
-            } else {
-                val mods = max(2, ceil(effW / 600.0).toInt())
-                "${('A' + idx)}: $mods mod. (≤600, GTV)"
-            }
-        }
-        return parts.joinToString(" | ")
-    }
+    private fun calcDrcSummary(wallsMm: List<Int>): String =
+        MeasurementMath.drcSummary(wallsMm, depthsCm[depthIdx] * 10, isWardrobe)
 
     private fun calcPriceRange(netMm: Int): String {
         if (netMm <= 0) return "-- zł"
@@ -698,6 +1216,17 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     }
 
     private fun buildSnapshotOrWarn(warnMsg: String): SavedMeasurement? {
+        if (collectingUi) {
+            Toast.makeText(this, "Poczekaj — zbieram próbki punktu", Toast.LENGTH_SHORT).show()
+            return null
+        }
+        if (anchorsStale && !loadedMode) {
+            Toast.makeText(
+                this,
+                "UWAGA: śledzenie utracone — eksportuję ostatni dobry pomiar, sprawdź wymiary",
+                Toast.LENGTH_LONG
+            ).show()
+        }
         val pts = lastPointsSnapshot
         if (pts.size < 2) {
             Toast.makeText(this, warnMsg, Toast.LENGTH_SHORT).show()
@@ -714,16 +1243,41 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val price = calcPriceRange(netMm)
         val wPart = walls.mapIndexed { i, w -> "w${('A' + i)}=$w" }.joinToString("|")
         val angPart = if (angles.isNotEmpty()) {
-            val angVals = angles.joinToString(",") { String.format(Locale.US, "%.1f", it) }
-            val gapVals = angles.joinToString(",") { countertopGapMm(it, dMm).toString() }
-            "|ang=$angVals|gap=$gapVals"
+            val angVals = angles.filter { it.isFinite() }.joinToString(",") { String.format(Locale.US, "%.1f", it) }
+            val gapVals = angles.filter { it.isFinite() }.joinToString(",") { abs(countertopDeviationMm(it, dMm)).toString() }
+            val devVals = angles.filter { it.isFinite() }.joinToString(",") { countertopDeviationMm(it, dMm).toString() }
+            "|ang=$angVals|gap=$gapVals|odch=$devVals"
         } else ""
-        val token = "KM1|src=ar_apk_v24|typ=$kindToken|uklad=$layout|$wPart|net=$netMm|h=$hMm|d=$dMm|decor=${dec.code}|led=${ledTokens[ledIdx]}$angPart"
-
+        val manualPart = if (manualWallsMm.isNotEmpty()) {
+            "|korekt=" + manualWallsMm.entries.sortedBy { it.key }
+                .joinToString(",") { "${('A' + it.key)}:${it.value}" }
+        } else ""
+        val curvPart = if (curvatureSnapshot.isNotEmpty()) {
+            "|krzyw=" + curvatureSnapshot.joinToString(",") {
+                "${('A' + it.wallIndex)}:${it.deviationMm}@${it.alongMm}"
+            }
+        } else ""
+        val ceilingPart = measuredCeilingMm?.let { "|sufit=$it|hsrc=ar" } ?: "|hsrc=lista"
+        val src = "ar_apk_v" + BuildConfig.VERSION_NAME.replace(".", "")
+        val token = "KM1|src=$src|typ=$kindToken|uklad=$layout|$wPart|net=$netMm|h=$hMm|d=$dMm|decor=${dec.code}|led=${ledTokens[ledIdx]}$angPart$manualPart$curvPart$ceilingPart"
+        val origin = pts.first()
+        val rawPoints = pts.map { point ->
+            listOf(
+                ((point[0] - origin[0]) * 1000f).roundToInt(),
+                ((point[1] - origin[1]) * 1000f).roundToInt(),
+                ((point[2] - origin[2]) * 1000f).roundToInt()
+            )
+        }
+        val photoPath = when {
+            loadedMode -> loadedPhotoPath
+            lastPhotoMs > 0L && measurementStartedMs > 0L && lastPhotoMs >= measurementStartedMs ->
+                File(filesDir, "last_ar.jpg").absolutePath
+            else -> ""
+        }
         return SavedMeasurement(
-            id = "m_${System.currentTimeMillis()}",
+            id = loadedId ?: "m_${System.currentTimeMillis()}",
             date = ProjectStore.nowStamp(),
-            name = "$kindLabel $layout (${netMm}mm)",
+            name = loadedName ?: "$kindLabel $layout (${netMm}mm)",
             kind = kindLabel,
             layout = layout,
             wallsMm = walls,
@@ -736,11 +1290,24 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             ledLabel = ledLabels[ledIdx],
             drcSummary = drc,
             priceRange = price,
-            token = token
+            token = token,
+            rawPointsMm = rawPoints,
+            manualWallsMm = manualWallsMm.toMap(),
+            curvatures = curvatureSnapshot,
+            controlSummary = controlSummary,
+            ceilingMm = measuredCeilingMm,
+            photoPath = photoPath,
+            isWardrobe = isWardrobe,
+            heightIdx = heightIdx,
+            depthIdx = depthIdx,
+            decorIdx = decorIdx,
+            ledIdx = ledIdx,
+            interiorSign = furnitureRenderer.interiorSign()
         )
     }
 
-    private fun updateMeasurementUi(pts: List<FloatArray>) {
+    private fun updateMeasurementUi
+(pts: List<FloatArray>) {
         val (walls, netMm, angles) = computeMetrics(pts)
         val kindLabel = if (isWardrobe) "Szafa" else "Kuchnia"
         val layout = layoutCode(walls.size)
@@ -751,7 +1318,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         runOnUiThread {
             if (walls.isEmpty()) {
                 txtStatus.text = if (pts.size == 1) "Punkt P1 zapisany — wyceluj w P2 i kliknij + Punkt"
-                else "Kaszmir AR v2.4 · Wyceluj w róg przy podłodze i kliknij + Punkt"
+                else "Kaszmir AR v${BuildConfig.VERSION_NAME} · Wyceluj w róg przy podłodze i kliknij + Punkt"
                 txtMeasure.text = "0 mm · Punkty: ${pts.size} · $kindLabel ($layout)"
                 txtPrice.text = infoLine
             } else {
@@ -759,7 +1326,15 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 val angText = angleInfoText(angles)
                 val drc = calcDrcSummary(walls)
                 val price = calcPriceRange(netMm)
-                txtStatus.text = "DRC: $drc"
+                val curvNote = if (curvatureSnapshot.isNotEmpty()) {
+                    " · Krzyw.: " + curvatureSnapshot.joinToString(", ") {
+                        "${('A' + it.wallIndex)} ${it.deviationMm} mm"
+                    }
+                } else ""
+                val staleNote = if (anchorsStale && !loadedMode) " · UWAGA: śledzenie utracone, pokazuję ostatni dobry pomiar" else ""
+                if (System.currentTimeMillis() - lastStatusMs > 4000L) {
+                    txtStatus.text = "DRC: $drc$curvNote$staleNote"
+                }
                 txtMeasure.text = "$wallsText mm (netto $netMm)$angText"
                 txtPrice.text = "$price · $infoLine"
             }
@@ -824,7 +1399,7 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         val options = mutableListOf<String>()
         options.add("Zmierz wysokość AR (podłoga → sufit)")
         heightsCm.forEach { options.add("$it cm (z listy)") }
-        if (measuredHeightMm != null) options.add("Usuń zmierzony wynik (${measuredHeightMm} mm)")
+        if (measuredCeilingMm != null) options.add("Usuń zmierzony sufit (${measuredCeilingMm} mm)")
         if (heightStage > 0) options.add("Anuluj pomiar wysokości")
         AlertDialog.Builder(this)
             .setTitle("Wysokość zabudowy — teraz: ${heightLabel()}")
@@ -833,15 +1408,19 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                     which == 0 -> startHeightMeasurement()
                     which in 1..heightsCm.size -> {
                         heightIdx = which - 1
-                        measuredHeightMm = null
+                        measuredCeilingMm = null
                         heightStage = 0
+                        captureMode = CaptureMode.LAYOUT
+                        refreshModeButtons()
                         refreshHeightButton()
                         syncRendererConfig()
                         updateMeasurementUi(lastPointsSnapshot)
                     }
-                    options[which].startsWith("Usuń zmierzony") -> {
-                        measuredHeightMm = null
+                    options[which].startsWith("Usuń zmierzony sufit") -> {
+                        measuredCeilingMm = null
                         heightStage = 0
+                        captureMode = CaptureMode.LAYOUT
+                        refreshModeButtons()
                         refreshHeightButton()
                         syncRendererConfig()
                         updateMeasurementUi(lastPointsSnapshot)
@@ -849,6 +1428,8 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                     }
                     else -> {
                         heightStage = 0
+                        captureMode = CaptureMode.LAYOUT
+                        refreshModeButtons()
                         txtStatus.text = "Pomiar wysokości anulowany"
                     }
                 }
@@ -858,17 +1439,25 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
     }
 
     private fun startHeightMeasurement() {
+        cancelCollectRequested.set(true)
+        clearControlRequested.set(true)
+        captureMode = CaptureMode.HEIGHT
+        refreshModeButtons()
         val pts = lastPointsSnapshot
-        if (pts.isNotEmpty()) {
-            // Punkty ścian stoją przy podłodze — ich średnie Y to poziom podłogi.
-            heightFloorY = pts.map { it[1] }.average().toFloat()
+        if (pts.isNotEmpty() && !loadedMode) {
+            heightFloorPoint = floatArrayOf(
+                pts.map { it[0] }.average().toFloat(),
+                pts.map { it[1] }.average().toFloat(),
+                pts.map { it[2] }.average().toFloat()
+            )
             heightStage = 2
-            txtStatus.text = "Mierzę wysokość: wyceluj w sufit nad zabudową i kliknij + Punkt"
+            txtStatus.text = "Mierzę sufit: wyceluj w sufit nad zabudową i kliknij + Punkt"
         } else {
+            heightFloorPoint = null
             heightStage = 1
             txtStatus.text = "Mierzę wysokość: najpierw wyceluj w podłogę przy ścianie i kliknij + Punkt"
         }
-        Toast.makeText(this, "Pomiar wysokości: celuj i klikaj + Punkt", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "Pomiar sufitu: celuj i klikaj + Punkt", Toast.LENGTH_LONG).show()
     }
 
     private fun openFoldersDialog() {
@@ -878,53 +1467,206 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
         for (it in items) {
             labels.add("${it.name} · ${it.date} (${it.priceRange})")
         }
-
         AlertDialog.Builder(this)
             .setTitle("Foldery pomiarów (${items.size})")
             .setItems(labels.toTypedArray()) { _, which ->
                 if (which == 0) {
-                    val snap = buildSnapshotOrWarn("Postaw min. 2 punkty, aby zapisać pomiar.") ?: return@setItems
-                    val input = EditText(this).apply { setText(snap.name) }
-                    AlertDialog.Builder(this)
-                        .setTitle("Nazwa folderu / klienta")
-                        .setView(input)
-                        .setPositiveButton("Zapisz") { _, _ ->
-                            val customName = input.text.toString().trim().ifEmpty { snap.name }
-                            projectStore.save(snap.copy(name = customName))
-                            Toast.makeText(this, "Zapisano: $customName", Toast.LENGTH_SHORT).show()
-                        }
-                        .setNegativeButton("Anuluj", null)
-                        .show()
+                    saveCurrentMeasurementDialog()
                 } else {
-                    val selIdx = which - 1
-                    val sel = items[selIdx]
-                    AlertDialog.Builder(this)
-                        .setTitle(sel.name)
-                        .setMessage("Data: ${sel.date}\nUkład: ${sel.kind} ${sel.layout}\nNetto: ${sel.netMm} mm | W: ${sel.heightMm} | Gł: ${sel.depthMm}\nDekor: ${sel.decorLabel} (${sel.decorCode})\nDRC: ${sel.drcSummary}\nCena: ${sel.priceRange}\n\n${sel.token}")
-                        .setPositiveButton("PDF A4") { _, _ ->
-                            PdfReportGenerator.generateA4(this, sel).onSuccess { p ->
-                                Toast.makeText(this, "Zapisano PDF: $p", Toast.LENGTH_LONG).show()
-                            }.onFailure { e ->
-                                Toast.makeText(this, "Błąd PDF: ${e.message}", Toast.LENGTH_LONG).show()
-                            }
-                        }
-                        .setNeutralButton("Kopiuj KM1|") { _, _ ->
-                            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("KM1", sel.token))
-                            Toast.makeText(this, "Skopiowano KM1|", Toast.LENGTH_SHORT).show()
-                        }
-                        .setNegativeButton("Usuń") { _, _ ->
-                            projectStore.deleteAt(selIdx)
-                            Toast.makeText(this, "Usunięto z folderów", Toast.LENGTH_SHORT).show()
-                        }
-                        .show()
+                    showSavedMeasurementDialog(items[which - 1])
                 }
             }
             .setNegativeButton("Zamknij", null)
             .show()
     }
 
+    private fun saveCurrentMeasurementDialog() {
+        val snap = buildSnapshotOrWarn("Postaw min. 2 punkty, aby zapisać pomiar.") ?: return
+        if (loadedMode && loadedId != null) {
+            AlertDialog.Builder(this)
+                .setTitle("Zapisać zmiany?")
+                .setMessage("Edytujesz folder „${snap.name}”. Zapisać zmiany w tym folderze czy jako nowy pomiar?")
+                .setPositiveButton("Zapisz zmiany") { _, _ ->
+                    val toSave = snap.copy(photoPath = persistPhotoForSave(snap))
+                    if (projectStore.update(toSave)) {
+                        loadedPhotoPath = toSave.photoPath
+                        Toast.makeText(this, "Zapisano zmiany: ${toSave.name}", Toast.LENGTH_SHORT).show()
+                    } else {
+                        if (projectStore.save(toSave)) {
+                            Toast.makeText(this, "Folderu już nie było — zapisano jako nowy", Toast.LENGTH_LONG).show()
+                        } else {
+                            Toast.makeText(this, "Błąd zapisu folderu", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+                .setNeutralButton("Jako nowy") { _, _ -> askNameAndSave(snap.copy(id = "m_${System.currentTimeMillis()}")) }
+                .setNegativeButton("Anuluj", null)
+                .show()
+        } else {
+            askNameAndSave(snap)
+        }
+    }
+
+    private fun askNameAndSave(snap: SavedMeasurement) {
+        val input = EditText(this).apply { setText(snap.name); filters = arrayOf(android.text.InputFilter.LengthFilter(60)) }
+        AlertDialog.Builder(this)
+            .setTitle("Nazwa folderu / klienta")
+            .setView(input)
+            .setPositiveButton("Zapisz") { _, _ ->
+                val customName = input.text.toString().trim().ifEmpty { snap.name }
+                val named = snap.copy(name = customName)
+                val toSave = named.copy(photoPath = persistPhotoForSave(named))
+                if (projectStore.save(toSave)) {
+                    if (loadedMode) {
+                        loadedId = toSave.id
+                        loadedName = toSave.name
+                        loadedPhotoPath = toSave.photoPath
+                    }
+                    Toast.makeText(this, "Zapisano: $customName", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "Błąd zapisu folderu — spróbuj jeszcze raz", Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNegativeButton("Anuluj", null)
+            .show()
+    }
+
+    /** Kopiuje bieżące zdjęcie AR do prywatnego pliku folderu, żeby późniejszy zrzut go nie nadpisał. */
+    private fun persistPhotoForSave(snap: SavedMeasurement): String {
+        val src = File(snap.photoPath)
+        if (snap.photoPath.isBlank() || !src.isFile) return snap.photoPath
+        val dir = File(filesDir, "photos").apply { mkdirs() }
+        val dest = File(dir, "${snap.id}.jpg")
+        if (src.absolutePath == dest.absolutePath) return dest.absolutePath
+        return try {
+            src.copyTo(dest, overwrite = true)
+            dest.absolutePath
+        } catch (_: Exception) {
+            snap.photoPath
+        }
+    }
+
+    private fun showSavedMeasurementDialog(sel: SavedMeasurement) {
+        val details = buildString {
+            append("Data: ${sel.date}\nUkład: ${sel.kind} ${sel.layout}\n")
+            append("Ściany: ${sel.wallsMm.joinToString(", ")} mm\n")
+            append("Netto: ${sel.netMm} mm | W: ${sel.heightMm} | Gł: ${sel.depthMm}\n")
+            append("Dekor: ${sel.decorLabel} (${sel.decorCode})\nDRC: ${sel.drcSummary}\nCena: ${sel.priceRange}")
+            if (sel.curvatures.isNotEmpty()) {
+                append("\nKrzywizna: " + sel.curvatures.joinToString(", ") {
+                    "${('A' + it.wallIndex)} ${it.deviationMm} mm"
+                })
+            }
+            if (sel.controlSummary.isNotBlank()) append("\nKontrola: ${sel.controlSummary}")
+            append("\n\n${sel.token}")
+        }
+        AlertDialog.Builder(this)
+            .setTitle(sel.name)
+            .setMessage(details)
+            .setItems(arrayOf("Wczytaj / edytuj", "PDF A4", "Kopiuj KM1|", "Usuń folder")) { _, which ->
+                when (which) {
+                    0 -> loadMeasurement(sel)
+                    1 -> generatePdfAsync(sel)
+                    2 -> {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("KM1", sel.token))
+                        Toast.makeText(this, "Skopiowano KM1|", Toast.LENGTH_SHORT).show()
+                    }
+                    3 -> {
+                        projectStore.deleteById(sel.id)
+                        if (loadedId == sel.id) exitLoadedMode()
+                        Toast.makeText(this, "Usunięto z folderów", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNegativeButton("Zamknij", null)
+            .show()
+    }
+
+    // 2.5 / nr 9: wczytanie zapisanego pomiaru do edycji (Miarka, konfiguracja, PDF/KM1/WA).
+    private fun loadMeasurement(sel: SavedMeasurement) {
+        val pts: List<FloatArray> = if (sel.rawPointsMm.size >= 2) {
+            sel.rawPointsMm.map { p -> floatArrayOf(p[0] / 1000f, p[1] / 1000f, p[2] / 1000f) }
+        } else {
+            // Stary zapis bez surowych punktów: odtwarzamy łamaną ze ścian i kątów.
+            reconstructPoints(sel)
+        }
+        if (pts.size < 2) {
+            Toast.makeText(this, "Ten folder nie ma punktów do wczytania", Toast.LENGTH_LONG).show()
+            return
+        }
+        clearRequested.set(true)
+        loadedMode = true
+        loadedId = sel.id
+        loadedName = sel.name
+        loadedPhotoPath = sel.photoPath
+        captureMode = CaptureMode.LAYOUT
+        heightStage = 0
+        isWardrobe = sel.isWardrobe
+        if (sel.heightIdx in heightsCm.indices) heightIdx = sel.heightIdx
+        else heightIdx = heightsCm.indexOf(sel.heightMm / 10).takeIf { it >= 0 } ?: heightIdx
+        if (sel.depthIdx in depthsCm.indices) depthIdx = sel.depthIdx
+        else depthIdx = depthsCm.indexOf(sel.depthMm / 10).takeIf { it >= 0 } ?: depthIdx
+        if (sel.decorIdx in decors.indices) decorIdx = sel.decorIdx
+        else decorIdx = decors.indexOfFirst { it.code == sel.decorCode }.takeIf { it >= 0 } ?: decorIdx
+        if (sel.ledIdx in ledLabels.indices) ledIdx = sel.ledIdx
+        else ledIdx = ledLabels.indexOf(sel.ledLabel).takeIf { it >= 0 } ?: ledIdx
+        measuredCeilingMm = sel.ceilingMm
+        manualWallsMm.clear()
+        manualWallsMm.putAll(sel.manualWallsMm)
+        curvatureSnapshot = sel.curvatures
+        controlSummary = sel.controlSummary
+        lastPointsSnapshot = pts
+        btnKind.text = if (isWardrobe) "Szafa" else "Kuchnia"
+        btnDepth.text = "Gł: ${depthsCm[depthIdx]}"
+        btnDecor.text = decors[decorIdx].label
+        btnLed.text = ledLabels[ledIdx]
+        refreshHeightButton()
+        refreshModeButtons()
+        furnitureRenderer.setInteriorSign(sel.interiorSign)
+        syncRendererConfig()
+        updateMeasurementUi(pts)
+        txtPreview.text = "Edytujesz folder „${sel.name}” — Miarka poprawia ściany, Foldery zapisuje zmiany"
+        Toast.makeText(this, "Wczytano: ${sel.name}", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun reconstructPoints(sel: SavedMeasurement): List<FloatArray> {
+        if (sel.wallsMm.isEmpty()) return emptyList()
+        val pts = mutableListOf(floatArrayOf(0f, 0f, 0f))
+        var directionRad = 0.0
+        sel.wallsMm.forEachIndexed { i, wallMm ->
+            val prev = pts.last()
+            val lenM = wallMm / 1000f
+            pts.add(
+                floatArrayOf(
+                    prev[0] + (kotlin.math.cos(directionRad) * lenM).toFloat(),
+                    0f,
+                    prev[2] + (kotlin.math.sin(directionRad) * lenM).toFloat()
+                )
+            )
+            val angle = sel.anglesDeg.getOrNull(i) ?: 90.0
+            directionRad += Math.toRadians(180.0 - angle)
+        }
+        return pts
+    }
+
+    private fun generatePdfAsync(snap: SavedMeasurement) {
+        Toast.makeText(this, "Generuję PDF…", Toast.LENGTH_SHORT).show()
+        Thread {
+            val res = PdfReportGenerator.generateA4(this, snap)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                res.onSuccess { path ->
+                    Toast.makeText(this, "Zapisano PDF: $path", Toast.LENGTH_LONG).show()
+                }.onFailure { err ->
+                    Toast.makeText(this, "Błąd PDF: ${err.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+
     private fun captureArScreenshot() {
+
         if (surfaceView.width <= 0 || surfaceView.height <= 0) return
         val bmp = Bitmap.createBitmap(surfaceView.width, surfaceView.height, Bitmap.Config.ARGB_8888)
         PixelCopy.request(surfaceView, bmp, { copyResult ->
@@ -947,6 +1689,22 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
             canvas.drawText("KASZMIR MEBLE AR · 500 310 600", 24f, 44f, tPaint)
             canvas.drawText(txtMeasure.text.toString(), 24f, 84f, sPaint)
 
+            // Kopia do PDF (nr 10) — pomniejszona, w prywatnym katalogu aplikacji.
+            try {
+                val maxSide = 1600
+                val scale = minOf(1f, maxSide.toFloat() / maxOf(bmp.width, bmp.height))
+                val scaled = if (scale < 1f) {
+                    Bitmap.createScaledBitmap(
+                        bmp, (bmp.width * scale).toInt().coerceAtLeast(1),
+                        (bmp.height * scale).toInt().coerceAtLeast(1), true
+                    )
+                } else bmp
+                FileOutputStream(File(filesDir, "last_ar.jpg")).use { out ->
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 88, out)
+                }
+                lastPhotoMs = System.currentTimeMillis()
+                if (loadedMode) loadedPhotoPath = File(filesDir, "last_ar.jpg").absolutePath
+            } catch (_: Exception) { }
             val saved = saveJpegToGallery(bmp)
             Toast.makeText(this, saved, Toast.LENGTH_LONG).show()
         }, Handler(Looper.getMainLooper()))
@@ -965,9 +1723,12 @@ class MainActivity : AppCompatActivity(), GLSurfaceView.Renderer {
                 val resolver = contentResolver
                 val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                     ?: return "Błąd zapisu zdjęcia"
-                resolver.openOutputStream(uri)?.use { out ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                val outStream = resolver.openOutputStream(uri)
+                if (outStream == null) {
+                    try { resolver.delete(uri, null, null) } catch (_: Exception) { }
+                    return "Błąd zapisu zdjęcia: brak strumienia"
                 }
+                outStream.use { out -> bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out) }
                 val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
                 resolver.update(uri, done, null, null)
                 "Zapisano zdjęcie: Pictures/KaszmirAR/$fileName"

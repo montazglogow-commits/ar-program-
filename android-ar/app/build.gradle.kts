@@ -11,14 +11,18 @@ android {
         applicationId = "pl.kaszmirmeble.ar"
         minSdk = 24
         targetSdk = 34
-        versionCode = 11
-        versionName = "2.4"
+        versionCode = 12
+        versionName = "2.5"
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
         }
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     compileOptions {
@@ -36,4 +40,5 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
     implementation("com.google.ar:core:1.48.0")
+    testImplementation("junit:junit:4.12")
 }
