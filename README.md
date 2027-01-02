@@ -1,64 +1,57 @@
-<!doctype html>
-<html lang="pl">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-  <title>Kaszmir AR Planer v4.1 — Kaszmir Meble</title>
-  <style>
-    .kmar-root,.kmar-root *,.kmar-root *::before,.kmar-root *::after{box-sizing:border-box;min-width:0}
-    html,body{margin:0;padding:0;background:#121211}
-    .kmar-root{--bg:#121211;--panel:#1b1a18;--panel2:#252320;--ink:#f5f1eb;--muted:#c4bcb0;--line:rgba(200,169,110,.36);--gold:#c8a96e;--gold-hi:#ebd19a;--wa:#047857;position:relative;width:100%;height:100dvh;min-height:560px;overflow:hidden;overflow-x:clip;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,Arial,sans-serif;user-select:none;-webkit-user-select:none}
-    .kmar-vp{position:absolute;inset:0;width:100%;height:100%;touch-action:none;background:radial-gradient(circle at 50% 35%,#2b2925 0%,#121211 78%)}
-    .kmar-video,.kmar-canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
-    .kmar-video{object-fit:cover;opacity:0;pointer-events:none}
-    .kmar-video.is-active{opacity:1}
-    .kmar-canvas{pointer-events:none}
+<style>
+  .kmar-root,.kmar-root *,.kmar-root *::before,.kmar-root *::after{box-sizing:border-box;min-width:0}
+  .kmar-root{--bg:#121211;--panel:#1b1a18;--panel2:#252320;--ink:#f5f1eb;--muted:#c4bcb0;--line:rgba(200,169,110,.36);--gold:#c8a96e;--gold-hi:#ebd19a;--wa:#047857;position:relative;width:100%;height:78vh;min-height:560px;max-height:760px;border-radius:16px;border:1px solid var(--line);overflow:hidden;overflow-x:clip;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,Arial,sans-serif;user-select:none;-webkit-user-select:none}
+  .kmar-vp{position:absolute;inset:0;width:100%;height:100%;touch-action:pan-y;background:radial-gradient(circle at 50% 35%,#2b2925 0%,#121211 78%)}
+  .kmar-video,.kmar-canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+  .kmar-video{object-fit:cover;opacity:0;pointer-events:none}
+  .kmar-video.is-active{opacity:1}
+  .kmar-canvas{pointer-events:none}
 
-    .kmar-err{position:fixed;top:0;left:0;right:0;z-index:99;background:#991b1b;color:#fff;font-size:12px;padding:8px 12px;display:none}
-    .kmar-err.is-show{display:block}
+  .kmar-err{position:absolute;top:0;left:0;right:0;z-index:99;background:#991b1b;color:#fff;font-size:12px;padding:8px 12px;display:none}
+  .kmar-err.is-show{display:block}
 
-    .kmar-head{position:absolute;top:max(8px,env(safe-area-inset-top));left:8px;right:8px;z-index:20;display:flex;flex-direction:column;gap:6px;pointer-events:none}
-    .kmar-top{display:flex;gap:6px;align-items:center;justify-content:space-between;flex-wrap:wrap;pointer-events:none}
-    .kmar-grp{display:flex;gap:6px;align-items:center;pointer-events:auto;flex-wrap:wrap}
-    .kmar-btn{appearance:none;min-height:44px;padding:0 11px;border-radius:11px;border:1px solid var(--line);background:rgba(20,19,17,.92);color:var(--ink);font-size:12px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px;white-space:nowrap}
-    .kmar-btn.is-on{background:var(--gold);color:#141311;border-color:var(--gold-hi)}
-    .kmar-btn.is-live{background:#14532d;color:#ecfdf5;border-color:#4ade80}
-    .kmar-btn.is-danger{border-color:rgba(239,68,68,.55);color:#fecaca}
-    .kmar-file{position:relative;overflow:hidden}
-    .kmar-file input{position:absolute;inset:0;opacity:0;cursor:pointer}
+  .kmar-head{position:absolute;top:8px;left:8px;right:8px;z-index:20;display:flex;flex-direction:column;gap:6px;pointer-events:none}
+  .kmar-top{display:flex;gap:6px;align-items:center;justify-content:space-between;flex-wrap:wrap;pointer-events:none}
+  .kmar-grp{display:flex;gap:6px;align-items:center;pointer-events:auto;flex-wrap:wrap}
+  .kmar-btn{appearance:none;min-height:44px;padding:0 11px;border-radius:11px;border:1px solid var(--line);background:rgba(20,19,17,.92);color:var(--ink);font-size:12px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px;white-space:nowrap;line-height:1.1}
+  .kmar-btn.is-on{background:var(--gold);color:#141311;border-color:var(--gold-hi)}
+  .kmar-btn.is-live{background:#14532d;color:#ecfdf5;border-color:#4ade80}
+  .kmar-btn.is-danger{border-color:rgba(239,68,68,.55);color:#fecaca}
+  .kmar-file{position:relative;overflow:hidden}
+  .kmar-file input{position:absolute;inset:0;opacity:0;cursor:pointer}
 
-    .kmar-banner{align-self:center;max-width:min(94vw,560px);padding:6px 14px;border-radius:999px;background:rgba(18,18,17,.9);border:1px solid var(--line);color:var(--gold-hi);font-size:12px;font-weight:700;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+  .kmar-banner{align-self:center;max-width:min(94%,560px);padding:6px 14px;border-radius:999px;background:rgba(18,18,17,.9);border:1px solid var(--line);color:var(--gold-hi);font-size:12px;font-weight:700;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
 
-    .kmar-rail{position:absolute;right:8px;top:52%;transform:translateY(-50%);z-index:20;display:flex;flex-direction:column;gap:5px}
-    .kmar-rail .kmar-btn{min-width:56px;min-height:44px;padding:0 6px;font-size:11px;flex-direction:column;gap:1px}
+  .kmar-rail{position:absolute;right:8px;top:52%;transform:translateY(-50%);z-index:20;display:flex;flex-direction:column;gap:5px}
+  .kmar-rail .kmar-btn{min-width:56px;min-height:44px;padding:0 6px;font-size:11px;flex-direction:column;gap:1px}
 
-    .kmar-hud{position:absolute;left:8px;right:72px;bottom:calc(max(8px,env(safe-area-inset-bottom)) + 58px);z-index:18;display:flex;gap:8px;align-items:flex-end;pointer-events:none}
-    .kmar-mini{width:106px;height:74px;flex:0 0 106px;border-radius:10px;background:rgba(20,19,17,.92);border:1px solid var(--line)}
-    .kmar-readout{padding:7px 10px;border-radius:10px;background:rgba(20,19,17,.92);border:1px solid var(--line);font-size:11.5px;line-height:1.35}
-    .kmar-readout strong{color:var(--gold-hi);display:block;font-size:12.5px}
+  .kmar-hud{position:absolute;left:8px;right:72px;bottom:64px;z-index:18;display:flex;gap:8px;align-items:flex-end;pointer-events:none}
+  .kmar-mini{width:106px;height:74px;flex:0 0 106px;border-radius:10px;background:rgba(20,19,17,.92);border:1px solid var(--line)}
+  .kmar-readout{padding:7px 10px;border-radius:10px;background:rgba(20,19,17,.92);border:1px solid var(--line);font-size:11.5px;line-height:1.35}
+  .kmar-readout strong{color:var(--gold-hi);display:block;font-size:12.5px}
 
-    .kmar-dock{position:absolute;left:8px;right:8px;bottom:max(8px,env(safe-area-inset-bottom));z-index:20;display:grid;grid-template-columns:repeat(5,1fr);gap:5px}
-    .kmar-dock .kmar-btn{min-height:48px;padding:0 4px;font-size:11.5px}
+  .kmar-dock{position:absolute;left:8px;right:8px;bottom:8px;z-index:20;display:grid;grid-template-columns:repeat(5,1fr);gap:5px}
+  .kmar-dock .kmar-btn{min-height:48px;padding:0 4px;font-size:11.5px}
 
-    .kmar-sheet{position:absolute;left:0;right:0;bottom:0;z-index:35;max-height:80dvh;overflow:auto;background:var(--panel);border-top:2px solid var(--gold);border-radius:18px 18px 0 0;padding:14px 14px calc(24px + env(safe-area-inset-bottom));display:none}
-    .kmar-sheet.is-open{display:block}
-    .kmar-sh-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
-    .kmar-sh-title{margin:0;font-size:15px;font-weight:800;color:var(--gold-hi)}
-    .kmar-grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-    .kmar-field{display:flex;flex-direction:column;gap:4px;margin-bottom:8px}
-    .kmar-field label{font-size:12px;color:var(--muted);font-weight:700}
-    .kmar-input,.kmar-select,.kmar-ta{width:100%;min-height:48px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:var(--ink);font-size:16px;font-family:inherit}
-    .kmar-ta{min-height:78px;resize:vertical}
-    .kmar-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center}
-    .kmar-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:10px;background:var(--panel2);border:1px solid var(--line);margin-bottom:6px;font-size:13px;line-height:1.35}
-    .kmar-item-acts{display:flex;gap:6px;flex-shrink:0}
-    .kmar-wa{background:var(--wa);color:#fff;border-color:#34d399}
-    .kmar-note{font-size:12px;color:var(--muted);margin-top:8px;line-height:1.45}
-  </style>
-</head>
-<body>
-<div id="kmarErr" class="kmar-err"></div>
+  .kmar-sheet{position:absolute;left:0;right:0;bottom:0;z-index:35;max-height:82%;overflow:auto;background:var(--panel);border-top:2px solid var(--gold);border-radius:18px 18px 0 0;padding:14px 14px 20px;display:none}
+  .kmar-sheet.is-open{display:block}
+  .kmar-sh-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+  .kmar-sh-title{margin:0;font-size:15px;font-weight:800;color:var(--gold-hi)}
+  .kmar-grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .kmar-field{display:flex;flex-direction:column;gap:4px;margin-bottom:8px}
+  .kmar-field label{font-size:12px;color:var(--muted);font-weight:700}
+  .kmar-input,.kmar-select,.kmar-ta{width:100%;min-height:48px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:var(--ink);font-size:16px;font-family:inherit}
+  .kmar-ta{min-height:78px;resize:vertical}
+  .kmar-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center}
+  .kmar-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:10px;background:var(--panel2);border:1px solid var(--line);margin-bottom:6px;font-size:13px;line-height:1.35}
+  .kmar-item-acts{display:flex;gap:6px;flex-shrink:0}
+  .kmar-wa{background:var(--wa);color:#fff;border-color:#34d399}
+  .kmar-note{font-size:12px;color:var(--muted);margin-top:8px;line-height:1.45}
+</style>
+
 <div id="kmarApp" class="kmar-root">
+  <div id="kmarErr" class="kmar-err"></div>
+
   <div id="kmarVp" class="kmar-vp">
     <video id="kmarVideo" class="kmar-video" autoplay muted playsinline></video>
     <canvas id="kmarCanvas" class="kmar-canvas"></canvas>
@@ -233,6 +226,7 @@
   var video = doc.getElementById("kmarVideo");
   var canvas = doc.getElementById("kmarCanvas");
   var mini = doc.getElementById("kmarMini");
+  if (!vp || !canvas || !mini) return;
   var ctx = canvas.getContext("2d");
   var mctx = mini.getContext("2d");
   var banner = doc.getElementById("kmarBanner");
@@ -310,7 +304,7 @@
   }
 
   function closeSheets() {
-    var list = doc.querySelectorAll(".kmar-sheet");
+    var list = doc.querySelectorAll("#kmarApp .kmar-sheet");
     for (var i = 0; lt(i, list.length); i += 1) {
       list[i].classList.remove("is-open");
     }
@@ -531,7 +525,7 @@
   function resize() {
     var dpr = Math.min(win.devicePixelRatio || 1, 2);
     var w = vp.clientWidth || 360;
-    var h = vp.clientHeight || 600;
+    var h = vp.clientHeight || 560;
     canvas.width = Math.round(w * dpr);
     canvas.height = Math.round(h * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -552,7 +546,6 @@
 
     ctx.save();
 
-    /* Widoczna ścianka boczna (efekt głębi 3D przy obrocie) */
     if (gt(Math.abs(sideDx), 2)) {
       var sx = gt(sideDx, 0) ? x + bw : x;
       ctx.beginPath();
@@ -582,27 +575,22 @@
       var lowerY = floorY - lowerH;
       var colsK = Math.max(2, Math.round(state.lenMm / 600));
 
-      /* Szafki dolne */
       ctx.fillStyle = fillMain;
       ctx.strokeStyle = strokeMain;
       ctx.lineWidth = 2;
       ctx.fillRect(x, lowerY, bw, lowerH);
       ctx.strokeRect(x, lowerY, bw, lowerH);
 
-      /* Cokół 10 cm */
       ctx.fillStyle = isXray ? "rgba(200,169,110,.08)" : "rgba(18,18,17,.45)";
       ctx.fillRect(x, floorY - toeH, bw, toeH);
 
-      /* Blat laminowany 38 mm */
       ctx.fillStyle = isXray ? "rgba(235,209,154,.45)" : "#2f2c28";
       ctx.fillRect(x - 2, lowerY, bw + 4, worktopH);
 
-      /* Szafki górne do sufitu */
       ctx.fillStyle = fillMain;
       ctx.fillRect(x, y, bw, upperH);
       ctx.strokeRect(x, y, bw, upperH);
 
-      /* Podziały modułów */
       ctx.strokeStyle = lineDiv;
       ctx.lineWidth = 1.5;
       for (var c = 1; lt(c, colsK); c += 1) {
@@ -615,7 +603,6 @@
         ctx.stroke();
       }
 
-      /* Taśma COB LED 24V pod szafkami górnymi */
       ctx.fillStyle = ledColor;
       ctx.fillRect(x + 3, y + upperH, bw - 6, 4);
       var grad = ctx.createLinearGradient(0, y + upperH, 0, y + upperH + gapH * 0.55);
@@ -624,7 +611,6 @@
       ctx.fillStyle = grad;
       ctx.fillRect(x + 3, y + upperH + 4, bw - 6, gapH * 0.55);
     } else {
-      /* Szafa do sufitu: wyłącznie drzwi uchylne maks. 650 mm, bez pawlaczy */
       var colsS = Math.max(2, Math.ceil(state.lenMm / 650));
       ctx.fillStyle = fillMain;
       ctx.strokeStyle = strokeMain;
@@ -645,12 +631,10 @@
         ctx.stroke();
       }
 
-      /* Delikatna poświata LED przy suficie (bez pasa w połowie frontu) */
       ctx.fillStyle = ledColor;
       ctx.fillRect(x + 4, y + 2, bw - 8, 3);
     }
 
-    /* Przyłącza i kolizje z podpisem */
     state.elements.forEach(function (el) {
       var ex = x + (el.pos / 100) * bw;
       var ey = y + bh * 0.72;
@@ -667,7 +651,6 @@
       ctx.fillText(shortElLabel(el.type), ex, ey - 10);
     });
 
-    /* Etykieta wymiarów nad zabudową */
     ctx.fillStyle = "#ebd19a";
     ctx.font = "bold 12px sans-serif";
     ctx.textAlign = "center";
@@ -682,7 +665,7 @@
 
   function draw() {
     var w = vp.clientWidth || 360;
-    var h = vp.clientHeight || 600;
+    var h = vp.clientHeight || 560;
     ctx.clearRect(0, 0, w, h);
 
     if (state.photoBg && !state.camStream) {
@@ -711,7 +694,6 @@
     ctx.lineTo(w * 0.5 + 20, floorY);
     ctx.stroke();
 
-    /* Punkty pomiarowe i linia pomiaru */
     if (gte(state.points.length, 2)) {
       ctx.save();
       ctx.strokeStyle = "rgba(235,209,154,.85)";
@@ -744,7 +726,6 @@
       drawCabinet(w, h, floorY);
     }
 
-    /* Minimapa rzutu z góry */
     mctx.clearRect(0, 0, mini.width, mini.height);
     var mw = clamp((state.lenMm / 4500) * 168, 42, 180);
     var mh = clamp((state.depMm / 800) * 52, 24, 52);
@@ -798,6 +779,9 @@
       state.yaw = clamp(state.yaw + (e.clientX - lx) * 0.006, -0.85, 0.85);
       lx = e.clientX;
       requestDraw();
+    });
+    win.addEventListener("pointercancel", function () {
+      drag = false;
     });
     win.addEventListener("pointerup", function (e) {
       if (!drag) return;
@@ -898,18 +882,18 @@
       }
     });
 
-    var opens = doc.querySelectorAll("[data-open]");
+    var opens = doc.querySelectorAll("#kmarApp [data-open]");
     for (var i = 0; lt(i, opens.length); i += 1) {
       (function (b) {
         b.addEventListener("click", function () { openSheet(b.getAttribute("data-open")); });
       })(opens[i]);
     }
-    var closes = doc.querySelectorAll("[data-close]");
+    var closes = doc.querySelectorAll("#kmarApp [data-close]");
     for (var j = 0; lt(j, closes.length); j += 1) {
       closes[j].addEventListener("click", closeSheets);
     }
 
-    var nudges = doc.querySelectorAll("[data-nudge]");
+    var nudges = doc.querySelectorAll("#kmarApp [data-nudge]");
     for (var k = 0; lt(k, nudges.length); k += 1) {
       (function (b) {
         b.addEventListener("click", function () {
@@ -1066,5 +1050,3 @@
   }
 })(window, document);
 </script>
-</body>
-</html>
