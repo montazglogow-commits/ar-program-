@@ -1,0 +1,25 @@
+name: Test blokow Webadora
+
+on:
+  push:
+    paths:
+      - "bloki-webador/**"
+      - "narzedzia/**"
+      - ".github/workflows/test-blokow.yml"
+  pull_request:
+    paths:
+      - "bloki-webador/**"
+      - "narzedzia/**"
+      - ".github/workflows/test-blokow.yml"
+  workflow_dispatch:
+
+jobs:
+  test-blokow:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Sprawdz bloki (START/KONIEC, skladnia JS, ceny presetow)
+        run: node narzedzia/test-blokow.mjs

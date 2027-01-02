@@ -31,14 +31,37 @@ jobs:
         with:
           gradle-version: "8.7"
 
+      # Stały klucz podpisywania: keystore odtwarzany z sekretu, nigdy nie ma go w repo.
+      # Bez sekretów build działa dalej, ale APK jest podpisany kluczem debug
+      # (każdy build innym -> aktualizacja wymaga odinstalowania poprzedniej wersji).
+      - name: Odtworz keystore z sekretu (jesli dodany)
+        env:
+          KASZMIR_KEYSTORE_BASE64: ${{ secrets.KASZMIR_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KASZMIR_KEYSTORE_BASE64" ]; then
+            echo "$KASZMIR_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/kaszmir-ar-release.jks"
+            echo "KASZMIR_KEYSTORE_FILE=$RUNNER_TEMP/kaszmir-ar-release.jks" >> "$GITHUB_ENV"
+            echo "Podpis: staly klucz Kaszmir AR."
+          else
+            echo "::warning::Brak sekretu KASZMIR_KEYSTORE_BASE64 - APK podpisany kluczem debug. Dodaj sekrety wg docs/PODPISYWANIE-I-WYDANIA.md"
+          fi
+
+      - name: Testy jednostkowe logiki
+        working-directory: android-ar
+        run: gradle testDebugUnitTest --no-daemon --stacktrace
+
       - name: Build debug APK
         working-directory: android-ar
+        env:
+          KASZMIR_KEYSTORE_PASSWORD: ${{ secrets.KASZMIR_KEYSTORE_PASSWORD }}
+          KASZMIR_KEY_ALIAS: ${{ secrets.KASZMIR_KEY_ALIAS }}
+          KASZMIR_KEY_PASSWORD: ${{ secrets.KASZMIR_KEY_PASSWORD }}
         run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: KaszmirAR-v2.0-debug
+          name: KaszmirAR-debug
           path: android-ar/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30

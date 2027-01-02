@@ -1,0 +1,53 @@
+name: CI - testy Kaszmir AR
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "android-ar/**"
+      - ".github/workflows/ci.yml"
+  pull_request:
+    paths:
+      - "android-ar/**"
+      - ".github/workflows/ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Testy jednostkowe logiki (pomiar, import KM1/JSON, kopia zapasowa)
+        working-directory: android-ar
+        run: gradle testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Build debug APK (kontrola kompilacji)
+        working-directory: android-ar
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Raport testow przy bledzie
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: raport-testow
+          path: android-ar/app/build/reports/tests/
+          if-no-files-found: ignore
+          retention-days: 14
